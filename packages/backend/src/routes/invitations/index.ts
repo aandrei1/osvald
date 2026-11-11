@@ -1,10 +1,11 @@
 import {
   acceptInvitationResponseSchema,
-  apiErrorSchema,
   invitationPreviewSchema,
   invitationTokenParamsSchema,
 } from '@osvald/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+
+import { errorResponses } from '../errors.js';
 
 /**
  * `/invitations/:token` routes: what the link in the e-mail opens.
@@ -21,14 +22,10 @@ export const invitationRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         tags: ['workspaces'],
         summary: 'What an invitation link is for',
         params: invitationTokenParamsSchema,
-        response: {
-          200: invitationPreviewSchema,
-          400: apiErrorSchema,
-          404: apiErrorSchema,
-        },
+        response: { 200: invitationPreviewSchema, ...errorResponses(400, 404) },
       },
     },
-    async (request) => app.workspaces.previewInvitation(request.params.token),
+    async (request) => app.invitations.preview(request.params.token),
   );
 
   app.post(
@@ -44,19 +41,12 @@ export const invitationRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         params: invitationTokenParamsSchema,
         response: {
           200: acceptInvitationResponseSchema,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-          409: apiErrorSchema,
+          ...errorResponses(400, 401, 403, 404, 409),
         },
       },
     },
     async (request) => ({
-      workspace: await app.workspaces.acceptInvitation(
-        { userId: request.user.sub },
-        request.params.token,
-      ),
+      workspace: await app.invitations.accept({ userId: request.user.sub }, request.params.token),
     }),
   );
 };

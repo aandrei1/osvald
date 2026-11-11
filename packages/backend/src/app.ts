@@ -18,7 +18,9 @@ import { createSmtpEmailSender } from './adapters/smtp-email-sender.js';
 import { corsOrigins, env } from './config/env.js';
 import { createDatabase, type Database } from './db/client.js';
 import { ScriptProductionFlow } from './flows/script-production-flow.js';
-import { WorkspaceMembership } from './flows/workspace-membership.js';
+import { InvitationMailer } from './flows/invitation-mailer.js';
+import { WorkspaceInvitations } from './flows/workspace-invitations.js';
+import { WorkspaceMembers } from './flows/workspace-members.js';
 import { registerAuth } from './plugins/auth.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { systemClock, type Clock } from './ports/clock.js';
@@ -144,14 +146,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     emailSender = smtp;
   }
 
+  const clock = options.clock ?? systemClock;
+
+  app.decorate('workspaces', new WorkspaceMembers({ db: database.db, clock }));
   app.decorate(
-    'workspaces',
-    new WorkspaceMembership({
+    'invitations',
+    new WorkspaceInvitations({
       db: database.db,
-      emailSender,
-      clock: options.clock ?? systemClock,
-      logger: app.log,
-      appBaseUrl: env.APP_BASE_URL,
+      mailer: new InvitationMailer({
+        emailSender,
+        logger: app.log,
+        appBaseUrl: env.APP_BASE_URL,
+      }),
+      clock,
       invitationTtlMs: env.INVITATION_TTL_HOURS * 60 * 60 * 1000,
     }),
   );

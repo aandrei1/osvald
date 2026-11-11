@@ -34,7 +34,7 @@ export interface TestApp {
   queues: FakeQueues;
   /** What `ScriptProductionFlow` handed to the worker. */
   extraction: FakeExtractionQueue;
-  /** Invitation e-mails `WorkspaceMembership` sent. */
+  /** Invitation e-mails `WorkspaceInvitations` sent. */
   emails: FakeEmailSender;
   close(): Promise<void>;
 }

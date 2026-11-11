@@ -1,11 +1,6 @@
 import {
-  apiErrorSchema,
-  createInvitationBodySchema,
   createWorkspaceBodySchema,
   idParamsSchema,
-  invitationListResponseSchema,
-  invitationParamsSchema,
-  invitationSentResponseSchema,
   noContentSchema,
   renameWorkspaceBodySchema,
   transferEditorBodySchema,
@@ -16,13 +11,17 @@ import {
 } from '@osvald/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 
+import { errorResponses } from '../errors.js';
+import { workspaceInvitationRoutes } from './invitations.js';
+
 /**
- * `/workspaces` routes: workspaces, members and the invitations an editor sends.
+ * `/workspaces` routes: workspaces and their members. The invitations an
+ * editor sends are in `./invitations.ts`.
  *
  * Thin like the script routes: each validates the request and calls one
- * command of `WorkspaceMembership` (`app.workspaces`), which checks the
- * caller's role on the server. A non-member gets 404, a member without the
- * permission 403.
+ * command of `WorkspaceMembers` (`app.workspaces`), which checks the caller's
+ * role on the server. A non-member gets 404, a member without the permission
+ * 403.
  */
 export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
   app.addHook('preHandler', app.authenticate);
@@ -34,10 +33,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         tags: ['workspaces'],
         summary: "The caller's workspaces, with their role in each",
         security: [{ bearerAuth: [] }],
-        response: {
-          200: workspaceListResponseSchema,
-          401: apiErrorSchema,
-        },
+        response: { 200: workspaceListResponseSchema, ...errorResponses(401) },
       },
     },
     async (request) => ({ items: await app.workspaces.list({ userId: request.user.sub }) }),
@@ -52,11 +48,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         description: 'The caller becomes its editor.',
         security: [{ bearerAuth: [] }],
         body: createWorkspaceBodySchema,
-        response: {
-          201: workspaceSummarySchema,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-        },
+        response: { 201: workspaceSummarySchema, ...errorResponses(400, 401) },
       },
     },
     async (request, reply) => {
@@ -78,13 +70,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         security: [{ bearerAuth: [] }],
         params: idParamsSchema,
         body: renameWorkspaceBodySchema,
-        response: {
-          200: workspaceSummarySchema,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-        },
+        response: { 200: workspaceSummarySchema, ...errorResponses(400, 401, 403, 404) },
       },
     },
     async (request) =>
@@ -99,11 +85,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         summary: 'Members of a workspace, the editor first',
         security: [{ bearerAuth: [] }],
         params: idParamsSchema,
-        response: {
-          200: workspaceMemberListResponseSchema,
-          401: apiErrorSchema,
-          404: apiErrorSchema,
-        },
+        response: { 200: workspaceMemberListResponseSchema, ...errorResponses(401, 404) },
       },
     },
     async (request) => ({
@@ -121,13 +103,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
           'Editor only. The editor cannot remove themselves; they transfer the role first.',
         security: [{ bearerAuth: [] }],
         params: workspaceMemberParamsSchema,
-        response: {
-          204: noContentSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-          409: apiErrorSchema,
-        },
+        response: { 204: noContentSchema, ...errorResponses(401, 403, 404, 409) },
       },
     },
     async (request, reply) => {
@@ -151,13 +127,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         security: [{ bearerAuth: [] }],
         params: idParamsSchema,
         body: transferEditorBodySchema,
-        response: {
-          200: workspaceMemberListResponseSchema,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-        },
+        response: { 200: workspaceMemberListResponseSchema, ...errorResponses(400, 401, 403, 404) },
       },
     },
     async (request) => ({
@@ -169,111 +139,5 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
     }),
   );
 
-  app.get(
-    '/:id/invitations',
-    {
-      schema: {
-        tags: ['workspaces'],
-        summary: 'Open invitations (pending or expired)',
-        description: 'Editor only.',
-        security: [{ bearerAuth: [] }],
-        params: idParamsSchema,
-        response: {
-          200: invitationListResponseSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-        },
-      },
-    },
-    async (request) => ({
-      items: await app.workspaces.listInvitations({ userId: request.user.sub }, request.params.id),
-    }),
-  );
-
-  app.post(
-    '/:id/invitations',
-    {
-      schema: {
-        tags: ['workspaces'],
-        summary: 'Invite an e-mail address',
-        description:
-          'Editor only. Replaces any open invitation to the same address. The invitation is saved even when the e-mail fails (`emailSent: false`).',
-        security: [{ bearerAuth: [] }],
-        params: idParamsSchema,
-        body: createInvitationBodySchema,
-        response: {
-          201: invitationSentResponseSchema,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-          409: apiErrorSchema,
-        },
-      },
-    },
-    async (request, reply) => {
-      const sent = await app.workspaces.invite(
-        { userId: request.user.sub },
-        request.params.id,
-        request.body.email,
-      );
-      return reply.status(201).send(sent);
-    },
-  );
-
-  app.post(
-    '/:id/invitations/:invitationId/resend',
-    {
-      schema: {
-        tags: ['workspaces'],
-        summary: 'Send an open invitation again, with a fresh link',
-        description: 'Editor only. The previous link stops working.',
-        security: [{ bearerAuth: [] }],
-        params: invitationParamsSchema,
-        response: {
-          201: invitationSentResponseSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-          409: apiErrorSchema,
-        },
-      },
-    },
-    async (request, reply) => {
-      const sent = await app.workspaces.resendInvitation(
-        { userId: request.user.sub },
-        request.params.id,
-        request.params.invitationId,
-      );
-      return reply.status(201).send(sent);
-    },
-  );
-
-  app.delete(
-    '/:id/invitations/:invitationId',
-    {
-      schema: {
-        tags: ['workspaces'],
-        summary: 'Revoke an open invitation',
-        description: 'Editor only. Its link stops working at once.',
-        security: [{ bearerAuth: [] }],
-        params: invitationParamsSchema,
-        response: {
-          204: noContentSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-          404: apiErrorSchema,
-        },
-      },
-    },
-    async (request, reply) => {
-      await app.workspaces.revokeInvitation(
-        { userId: request.user.sub },
-        request.params.id,
-        request.params.invitationId,
-      );
-      return reply.status(204).send(null);
-    },
-  );
+  await app.register(workspaceInvitationRoutes);
 };
