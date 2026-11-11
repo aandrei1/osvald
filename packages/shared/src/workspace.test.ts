@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { invitationTokenSchema } from './invitation.js';
 import {
   ROLE_PERMISSIONS,
   WORKSPACE_PERMISSIONS,
   WORKSPACE_ROLES,
   can,
-  invitationTokenSchema,
-  workspaceNameSchema,
   type WorkspacePermission,
-} from './workspace.js';
+} from './workspace-roles.js';
+import { workspaceNameSchema } from './workspace.js';
 
 /**
  * The permission matrix is the contract both sides read: the backend enforces
