@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { UnrecoverableError, type Job } from 'bullmq';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ScriptProductionFlow } from '../../flows/script-production-flow.js';
+import type { ExtractionResult, ScriptProductionFlow } from '../../flows/script-production-flow.js';
 import type { Logger } from '../../lib/logger.js';
 import {
   OcrServiceError,
@@ -110,6 +110,36 @@ describe('processScriptParsingJob', () => {
 
     expect(result).toMatchObject({ ...RUN, stale: false, sceneCount: 1, lineCount: 2 });
     expect(flow.onExtractionCompleted).toHaveBeenCalledWith(RUN, expect.anything());
+  });
+
+  it('corrects the diacritics OCR got wrong before parsing', async () => {
+    const flow = fakeFlow();
+    const garbled: PdfTextResponse = {
+      ...extraction,
+      pages: [
+        {
+          page: 1,
+          text: 'ACTUL 1\nSCENA 1\n\nHARPAGON: Nimic, tatǎ, şi ţine minte.\nÉLISE: Aici, tată.\n',
+          source: 'ocr',
+        },
+      ],
+    };
+
+    await processScriptParsingJob(
+      fakeJob({ ...RUN, filePath: await storedPdf() }),
+      context(
+        flow,
+        fakeOcr(async () => garbled),
+      ),
+    );
+
+    const [, result] = flow.onExtractionCompleted.mock.calls[0] as unknown as [
+      unknown,
+      ExtractionResult,
+    ];
+    const texts = result.parsed.scenes.flatMap((scene) => scene.lines.map((line) => line.text));
+
+    expect(texts).toContain('Nimic, tată, și ține minte.');
   });
 
   it('skips the OCR entirely for a run that is no longer current', async () => {

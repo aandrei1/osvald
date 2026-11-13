@@ -8,6 +8,7 @@ import { env } from '../../config/env.js';
 import type { ScriptProductionFlow } from '../../flows/script-production-flow.js';
 import type { Logger } from '../../lib/logger.js';
 import type { GenderClassifier } from '../../parsing/gender/gender-classifier.js';
+import { fixRomanianDiacritics, isRomanian } from '../../parsing/ocr-corrections.js';
 import { parseScriptText } from '../../parsing/script-parser.js';
 import type { ExtractionJob, RunRef } from '../../ports/extraction-queue.js';
 import {
@@ -158,7 +159,16 @@ export async function processScriptParsingJob(
         `via ${extraction.engine} (${extraction.ocr_page_count} OCR'd)`,
     );
 
-    const parsed = parseScriptText(toMarkedUpText(extraction));
+    let text = toMarkedUpText(extraction);
+    if (isRomanian(env.OCR_LANGUAGE)) {
+      const fix = fixRomanianDiacritics(text);
+      text = fix.text;
+      if (fix.corrections > 0) {
+        ctx.logger.info(`corrected ${fix.corrections} OCR diacritic(s) in script ${run.scriptId}`);
+      }
+    }
+
+    const parsed = parseScriptText(text);
     await job.updateProgress(PROGRESS.parsed);
 
     const dialogueCount = parsed.scenes.reduce(
