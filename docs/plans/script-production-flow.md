@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1 și 2 făcute** (2026-11-03). Urmează **Etapa 3**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). Urmează **Etapa 4**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -245,6 +245,22 @@ Fiecare etapă se încheie cu aplicația funcțională, testele verzi și typech
 - `reviseLine`, permis doar editorului și doar în `in_review` sau `ready`, plus starea audio per replică;
 - `confirmGender` și `castVoice` salvate pe server. Azi vocile stau doar în memoria aplicației, în `voiceByCharacterId` din `rehearsalStore`;
 - ecranul de review: toate replicile, filtre (replici suspecte, pe personaj, pe scenă), editare directă și panoul de gen și voce.
+
+**Făcut 2026-11-04.** Decizii și detalii de implementare (luate fără întrebări deschise, de revăzut dacă vreuna nu convine):
+
+- **Corecțiile OCR** sunt în `parsing/ocr-corrections.ts` și rulează în jobul de parsare, pe textul întreg, înainte de parser (deci și etichetele de vorbitor și numele personajelor ies corecte). Se aplică doar când `OCR_LANGUAGE` e română, fiindcă `ş` și `ā` sunt litere legitime în alte limbi. Textul se compune întâi în NFC, ca un `a` urmat de un accent separat să fie văzut ca o singură literă.
+- **Replica păstrează textul extras.** Migrarea `0006` adaugă `lines.original_text` (nenul doar cât timp revizia diferă de extras; o revenire la text îl golește la loc) și `lines.audio_state` (`none | up_to_date | stale`). `editedLineCount` din rezumatul de pierderi numără acum replicile cu `original_text`.
+- **`reviseLine`, `castVoice` și `confirmGender` rulează doar în `in_review` și `ready`**, cu rândul scriptului blocat (`FOR UPDATE`) în tranzacție: o revizie și un submit se așteaptă una pe alta, deci o replică nu se schimbă sub o generare care tocmai a pornit. În orice altă etapă primesc 409.
+- **Starea audio:** o editare sau o voce nouă fac `up_to_date` → `stale`; scriptul rămâne `ready`. Nimic nu setează încă `up_to_date` (Etapa 4).
+- **Vocea castată** stă în `characters.voice_id` (`<provider>:<voice>`, cum cere `ttsVoiceSchema`) și se setează prin `PUT /scripts/:id/characters/:characterId/voice`; `null` o șterge. Fluxul o validează pe portul `VoiceCatalog` (adaptor peste lista de voci a serviciului TTS): o voce necunoscută primește 400, iar un serviciu TTS căzut primește 503, ca să nu fie confundat cu o voce greșită. Genul și vocea sunt decizii separate: schimbarea genului nu schimbă vocea.
+- **Reparse-ul păstrează** genurile manuale și vocile castate (după numele personajului) și **pierde** textul revizuit, cum scria planul.
+- **Replici suspecte:** `shared/src/line-review.ts` le calculează din text (vorbitor nepotrivit cu un personaj, text fără litere, simboluri rătăcite, cifră în cuvânt, cuvânt spart în litere, majusculă în cuvânt, diacritice cedilă sau caron rămase). Nu se stochează. O replică revizuită nu mai e judecată după text.
+- **Repetiția** folosește întâi vocea castată de editor, deci toți membrii aud aceleași voci; alegerea făcută de mână pe un dispozitiv rămâne deasupra, iar un dispozitiv căzut pe motorul propriu (ale cărui voci nu au id-urile serverului) alege local, ca înainte. Genul din setările repetiției se schimbă doar în `in_review` și `ready`.
+- **Ecranul de review** (`/scripts/:id/review`, `ScriptReviewPage.vue`, starea în `reviewStore`): tab „Lines” (filtre pe scenă, personaj și replici suspecte; editare pe loc, cu „Restore extracted text”; 150 de rânduri odată) și tab „Cast” (gen, voce, previzualizare pe prima replică a rolului, prin `/tts/speak`). Membrii sunt trimiși înapoi la pagina scriptului. `previewVoice` cu Azure rămâne în Etapa 4.
+
+**De făcut de Andrei:** rulează `pnpm db:migrate` (migrarea `0006`) pe baza de dev și reconstruiește imaginile `backend` și `worker`. Ecranul nou n-a fost încercat manual în browser.
+
+**Pentru Etapa 4:** o schimbare a vocii spre una offline ar trebui să readucă replicile la `none`, nu la `stale` (vezi TODO în `markCharacterAudioStale`).
 
 ### Etapa 4: Azure și generare
 
