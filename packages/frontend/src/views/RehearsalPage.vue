@@ -34,9 +34,9 @@ import {
 } from 'ionicons/icons';
 import {
   GENDERS,
+  isReviewStage,
   LANGUAGE_LABELS,
   supportedLanguageSchema,
-  type Gender,
   type SupportedLanguage,
 } from '@osvald/shared';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -44,6 +44,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import LineRow from '@/components/LineRow.vue';
 import { buildCue } from '@/lib/cue';
+import { GENDER_LABELS } from '@/lib/gender';
 import type { SpeechVoice } from '@/services/speech';
 import { useRehearsalStore } from '@/stores/rehearsalStore';
 import { useScriptStore } from '@/stores/scriptStore';
@@ -74,9 +75,15 @@ const transcript = ref<HTMLElement | null>(null);
 
 const script = computed(() => scriptStore.currentScript);
 const hasChosenRole = computed(() => rehearsal.myCharacterId !== null);
-/** A gender is saved on the script, so only the editor changes it; voices here stay local. */
+/**
+ * A gender is saved on the script, so only the editor changes it, and only
+ * while the script is in review or ready; voices here stay local to the device.
+ */
 const canEditGender = computed(
-  () => script.value !== null && workspaceStore.canIn(script.value.workspaceId, 'script:edit'),
+  () =>
+    script.value !== null &&
+    isReviewStage(script.value.stage) &&
+    workspaceStore.canIn(script.value.workspaceId, 'script:edit'),
 );
 
 /** The scene asked for in the URL, if any. */
@@ -133,11 +140,6 @@ function onRateChange(
 const languageOptions = supportedLanguageSchema.options;
 
 const genderOptions = GENDERS;
-const GENDER_LABELS: Record<Gender, string> = {
-  female: 'Female',
-  male: 'Male',
-  unknown: 'Unknown',
-};
 
 function voiceLabel(voice: SpeechVoice): string {
   const details = voice.gender === 'unknown' ? voice.lang : `${voice.lang}, ${voice.gender}`;

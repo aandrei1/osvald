@@ -8,6 +8,7 @@ import {
   LANGUAGE_SAMPLE_LINES,
   languageOf,
   voiceForLine,
+  voicesCastByEditor,
 } from './voice-casting';
 
 /**
@@ -27,6 +28,8 @@ function line(overrides: Partial<Line> = {}): Line {
     type: 'dialogue',
     speakerLabel: null,
     text: 'x',
+    originalText: null,
+    audioState: 'none',
     createdAt: ISO,
     updatedAt: ISO,
     ...overrides,
@@ -58,12 +61,18 @@ function character(id: string, gender: Gender = 'unknown'): Character {
     aliases: [],
     gender,
     genderSource: 'auto',
+    voiceId: null,
     createdAt: ISO,
     updatedAt: ISO,
   };
 }
 
-function voice(id: string, lang: string, isDefault = false, gender: Gender = 'unknown'): SpeechVoice {
+function voice(
+  id: string,
+  lang: string,
+  isDefault = false,
+  gender: Gender = 'unknown',
+): SpeechVoice {
   return { id, name: id, lang, isDefault, source: 'server', gender };
 }
 
@@ -209,5 +218,32 @@ describe('assignVoicesForNewCharacters', () => {
 
   it('handles an empty cast', () => {
     expect(assignVoicesForNewCharacters([], voices, 'ro', {})).toEqual({});
+  });
+});
+
+describe('voicesCastByEditor', () => {
+  const voices = [
+    voice('piper:ro-alina', 'ro-RO', false, 'female'),
+    voice('piper:ro-emil', 'ro-RO'),
+  ];
+
+  it('keeps the server casting for roles whose voice the engine offers', () => {
+    const cast = voicesCastByEditor(
+      [
+        { ...character('elise'), voiceId: 'piper:ro-alina' },
+        { ...character('harpagon'), voiceId: null },
+      ],
+      voices,
+    );
+
+    expect(cast).toEqual({ elise: 'piper:ro-alina' });
+  });
+
+  it('ignores a voice this device does not list, as when it fell back to its own engine', () => {
+    const deviceVoices = [voice('device:ro', 'ro-RO')];
+
+    expect(
+      voicesCastByEditor([{ ...character('elise'), voiceId: 'piper:ro-alina' }], deviceVoices),
+    ).toEqual({});
   });
 });

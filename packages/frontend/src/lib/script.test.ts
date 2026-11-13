@@ -14,6 +14,8 @@ function line(overrides: Partial<Line> = {}): Line {
     type: 'dialogue',
     speakerLabel: null,
     text: 'x',
+    originalText: null,
+    audioState: 'none',
     createdAt: ISO,
     updatedAt: ISO,
     ...overrides,
@@ -45,6 +47,7 @@ function character(id: string, name: string): Character {
     aliases: [],
     gender: 'unknown',
     genderSource: 'auto',
+    voiceId: null,
     createdAt: ISO,
     updatedAt: ISO,
   };

@@ -1,4 +1,4 @@
-import type { Script, ScriptDetail } from '@osvald/shared';
+import type { Character, Line, Script, ScriptDetail } from '@osvald/shared';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   previewReparse: vi.fn(),
   previewDelete: vi.fn(),
   deleteScript: vi.fn(),
+  reviseLine: vi.fn(),
+  castVoice: vi.fn(),
 }));
 
 vi.mock('@/services/api', () => ({
@@ -48,6 +50,8 @@ beforeEach(() => {
   api.previewReparse.mockReset();
   api.previewDelete.mockReset();
   api.deleteScript.mockReset();
+  api.reviseLine.mockReset();
+  api.castVoice.mockReset();
 });
 
 afterEach(() => {
@@ -225,5 +229,105 @@ describe('deleteScript', () => {
 
     expect(store.scripts).toEqual([SCRIPT]);
     expect(store.error).toBe('Not found');
+  });
+});
+
+describe('review', () => {
+  const ISO = '2026-10-18T12:00:00.000Z';
+  const LINE: Line = {
+    id: 'line-1',
+    sceneId: 'scene-1',
+    characterId: 'harpagon',
+    orderIndex: 0,
+    type: 'dialogue',
+    speakerLabel: 'HARPAGON',
+    text: 'Nimic, tată.',
+    originalText: null,
+    audioState: 'none',
+    createdAt: ISO,
+    updatedAt: ISO,
+  };
+  const CHARACTER: Character = {
+    id: 'harpagon',
+    scriptId: SCRIPT.id,
+    name: 'Harpagon',
+    description: null,
+    aliases: [],
+    gender: 'unknown',
+    genderSource: 'auto',
+    voiceId: null,
+    createdAt: ISO,
+    updatedAt: ISO,
+  };
+  const REVIEWED: ScriptDetail = {
+    ...SCRIPT,
+    characters: [CHARACTER],
+    scenes: [
+      {
+        id: 'scene-1',
+        scriptId: SCRIPT.id,
+        orderIndex: 0,
+        number: '1',
+        title: 'Scena 1',
+        synopsis: null,
+        pageStart: null,
+        pageEnd: null,
+        createdAt: ISO,
+        updatedAt: ISO,
+        lines: [LINE, { ...LINE, id: 'line-2', orderIndex: 1 }],
+      },
+    ],
+  };
+
+  it('replaces only the revised line with the server version', async () => {
+    api.reviseLine.mockResolvedValue({ ...LINE, text: 'Altfel.', originalText: LINE.text });
+
+    const store = useScriptStore();
+    store.currentScript = REVIEWED;
+
+    await expect(store.reviseLine('line-1', 'Altfel.')).resolves.toBe(true);
+
+    expect(api.reviseLine).toHaveBeenCalledWith(SCRIPT.id, 'line-1', 'Altfel.');
+    const [first, second] = store.currentScript?.scenes[0]?.lines ?? [];
+    expect(first).toMatchObject({ text: 'Altfel.', originalText: 'Nimic, tată.' });
+    expect(second?.text).toBe('Nimic, tată.');
+  });
+
+  it('keeps the text and reports why when the server refuses the revision', async () => {
+    api.reviseLine.mockRejectedValue(
+      new Error('Text cannot be changed while the script is synthesizing'),
+    );
+
+    const store = useScriptStore();
+    store.currentScript = REVIEWED;
+
+    await expect(store.reviseLine('line-1', 'Altfel.')).resolves.toBe(false);
+
+    expect(store.currentScript?.scenes[0]?.lines[0]?.text).toBe('Nimic, tată.');
+    expect(store.error).toContain('synthesizing');
+  });
+
+  it('stores the cast voice on the character', async () => {
+    api.castVoice.mockResolvedValue({ ...CHARACTER, voiceId: 'piper:ro-emil' });
+
+    const store = useScriptStore();
+    store.currentScript = REVIEWED;
+
+    await expect(store.castVoice('harpagon', 'piper:ro-emil')).resolves.toBe(true);
+
+    expect(api.castVoice).toHaveBeenCalledWith(SCRIPT.id, 'harpagon', 'piper:ro-emil');
+    expect(store.currentScript?.characters[0]?.voiceId).toBe('piper:ro-emil');
+  });
+
+  it('re-reads a ready script when a new voice makes its audio stale', async () => {
+    api.castVoice.mockResolvedValue({ ...CHARACTER, voiceId: 'piper:ro-emil' });
+    api.getScript.mockResolvedValue({ ...REVIEWED, stage: 'ready' });
+
+    const store = useScriptStore();
+    store.currentScript = { ...REVIEWED, stage: 'ready' };
+
+    await store.castVoice('harpagon', 'piper:ro-emil');
+
+    expect(api.getScript).toHaveBeenCalledWith(SCRIPT.id);
   });
 });

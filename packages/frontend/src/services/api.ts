@@ -3,6 +3,7 @@ import {
   apiErrorSchema,
   authResponseSchema,
   characterListResponseSchema,
+  lineSchema,
   characterSchema,
   healthResponseSchema,
   invitationListResponseSchema,
@@ -28,6 +29,7 @@ import {
   type InvitationListResponse,
   type InvitationPreview,
   type InvitationSentResponse,
+  type Line,
   type LoginBody,
   type MeResponse,
   type RegisterBody,
@@ -36,6 +38,8 @@ import {
   type SynthesizeSpeechBody,
   type TtsVoicesResponse,
   type UpdateCharacterBody,
+  type CastVoiceBody,
+  type ReviseLineBody,
   type LossSummary,
   type StageChangedResponse,
   type WorkspaceListResponse,
@@ -385,6 +389,24 @@ export const api = {
       `/scripts/${encodeURIComponent(scriptId)}/characters/${encodeURIComponent(characterId)}`,
       characterSchema,
       { method: 'PATCH', body: { gender } satisfies UpdateCharacterBody },
+    );
+  },
+
+  /** Casts the role with a voice from `listTtsVoices`; `null` clears it. */
+  castVoice(scriptId: string, characterId: string, voiceId: string | null): Promise<Character> {
+    return request(
+      `/scripts/${encodeURIComponent(scriptId)}/characters/${encodeURIComponent(characterId)}/voice`,
+      characterSchema,
+      { method: 'PUT', body: { voiceId } satisfies CastVoiceBody },
+    );
+  },
+
+  /** Saves the editor's text for a line; the server keeps the extracted text beside it. */
+  reviseLine(scriptId: string, lineId: string, text: string): Promise<Line> {
+    return request(
+      `/scripts/${encodeURIComponent(scriptId)}/lines/${encodeURIComponent(lineId)}`,
+      lineSchema,
+      { method: 'PATCH', body: { text } satisfies ReviseLineBody },
     );
   },
 

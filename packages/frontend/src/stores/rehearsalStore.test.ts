@@ -45,6 +45,7 @@ function character(id: string): Character {
     aliases: [],
     gender: 'unknown',
     genderSource: 'auto',
+    voiceId: null,
     createdAt: ISO,
     updatedAt: ISO,
   };
@@ -59,6 +60,8 @@ function line(sceneId: string, characterId: string | null, text: string): Line {
     type: characterId === null ? 'direction' : 'dialogue',
     speakerLabel: null,
     text,
+    originalText: null,
+    audioState: 'none',
     createdAt: ISO,
     updatedAt: ISO,
   };
@@ -308,5 +311,45 @@ describe('A/B loop', () => {
     store.reset();
     expect(store.loopStart).toBeNull();
     expect(store.loopEnd).toBeNull();
+  });
+});
+
+describe('voices', () => {
+  const VOICES = ['piper:ro-alina', 'piper:ro-emil', 'mms:ro'].map((id) => ({
+    id,
+    name: id,
+    lang: 'ro-RO',
+    isDefault: false,
+    source: 'server' as const,
+    gender: 'unknown' as const,
+  }));
+
+  function openCastScript(): ReturnType<typeof useRehearsalStore> {
+    useScriptStore().currentScript = {
+      ...SCRIPT,
+      characters: [{ ...character('harpagon'), voiceId: 'piper:ro-emil' }, character('cleante')],
+    };
+    return useRehearsalStore();
+  }
+
+  it('uses the voice the editor cast, and casts the other roles around it', async () => {
+    vi.spyOn(speech, 'listVoices').mockResolvedValue(VOICES);
+    const store = openCastScript();
+
+    await store.loadVoices();
+
+    expect(store.voiceByCharacterId.harpagon).toBe('piper:ro-emil');
+    expect(store.voiceByCharacterId.cleante).toBeDefined();
+    expect(store.voiceByCharacterId.cleante).not.toBe('piper:ro-emil');
+  });
+
+  it('keeps a voice this device picked by hand over the editor casting', async () => {
+    vi.spyOn(speech, 'listVoices').mockResolvedValue(VOICES);
+    const store = openCastScript();
+    store.setVoiceForCharacter('harpagon', 'mms:ro');
+
+    await store.loadVoices();
+
+    expect(store.voiceByCharacterId.harpagon).toBe('mms:ro');
   });
 });

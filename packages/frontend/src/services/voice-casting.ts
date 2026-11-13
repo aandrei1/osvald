@@ -93,9 +93,34 @@ export function assignVoicesForNewCharacters(
   language: SupportedLanguage,
   voiceByCharacterId: Record<string, string>,
 ): Record<string, string> {
-  const unassigned = characters.filter((character) => voiceByCharacterId[character.id] === undefined);
+  const unassigned = characters.filter(
+    (character) => voiceByCharacterId[character.id] === undefined,
+  );
 
   return unassigned.length === 0
     ? {}
     : assignVoices(unassigned, voices, language, voiceByCharacterId);
+}
+
+/**
+ * The voices the editor cast on the server, for the roles whose voice this
+ * device's engine also offers.
+ *
+ * A device that fell back to its own engine does not list the server's voice
+ * ids, so nothing is returned and the roles are cast locally as before.
+ */
+export function voicesCastByEditor(
+  characters: readonly Character[],
+  voices: readonly SpeechVoice[],
+): Record<string, string> {
+  const available = new Set(voices.map((voice) => voice.id));
+  const cast: Record<string, string> = {};
+
+  for (const character of characters) {
+    if (character.voiceId !== null && available.has(character.voiceId)) {
+      cast[character.id] = character.voiceId;
+    }
+  }
+
+  return cast;
 }

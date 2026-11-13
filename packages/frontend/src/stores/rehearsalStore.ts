@@ -21,6 +21,7 @@ import {
   assignVoicesForNewCharacters,
   detectScriptLanguage,
   voiceForLine,
+  voicesCastByEditor,
 } from '@/services/voice-casting';
 import { useScriptStore } from '@/stores/scriptStore';
 
@@ -270,17 +271,31 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     assignMissingVoices();
   }
 
-  /** Gives a voice to every character that has none, in the script's language. */
+  /**
+   * Gives a voice to every character that has none.
+   *
+   * The editor's casting comes first, so every member hears the same voices;
+   * the rest are picked by gender in the script's language. A voice this
+   * device chose by hand is never replaced.
+   */
   function assignMissingVoices(): void {
+    const casting = voicesCastByEditor(characters.value, voices.value);
+    const cast = Object.fromEntries(
+      Object.entries(casting).filter(
+        ([characterId]) => voiceByCharacterId.value[characterId] === undefined,
+      ),
+    );
+    const withCasting = { ...voiceByCharacterId.value, ...cast };
+
     const assignments = assignVoicesForNewCharacters(
       characters.value,
       voices.value,
       language.value,
-      voiceByCharacterId.value,
+      withCasting,
     );
 
-    if (Object.keys(assignments).length > 0) {
-      voiceByCharacterId.value = { ...voiceByCharacterId.value, ...assignments };
+    if (Object.keys(cast).length > 0 || Object.keys(assignments).length > 0) {
+      voiceByCharacterId.value = { ...withCasting, ...assignments };
     }
   }
 
@@ -292,7 +307,8 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
    * Corrects a role's gender and recasts its voice to match.
    *
    * The voice is replaced even if it was picked by hand: changing the gender
-   * is the actor saying the current voice is the wrong kind.
+   * is the actor saying the current voice is the wrong kind. A voice the
+   * editor cast on the server is the exception and stays.
    */
   async function setCharacterGender(characterId: string, gender: Gender): Promise<void> {
     const ok = await scriptStore.setCharacterGender(characterId, gender);
@@ -301,8 +317,19 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
       return;
     }
 
+    // A voice the editor cast stays: casting a voice is a separate decision.
+    const cast = characters.value.find((character) => character.id === characterId);
+    if (cast !== undefined && cast.voiceId !== null) {
+      return;
+    }
+
     const { [characterId]: _previous, ...others } = voiceByCharacterId.value;
-    const recast = assignVoices([{ id: characterId, gender }], voices.value, language.value, others);
+    const recast = assignVoices(
+      [{ id: characterId, gender }],
+      voices.value,
+      language.value,
+      others,
+    );
     voiceByCharacterId.value = { ...others, ...recast };
   }
 

@@ -1,6 +1,8 @@
 import {
   isWorkStage,
+  type Character,
   type Gender,
+  type Line,
   type LossSummary,
   type Script,
   type ScriptDetail,
@@ -242,11 +244,83 @@ export const useScriptStore = defineStore('script', () => {
     try {
       const updated = await api.setCharacterGender(script.id, characterId, gender);
 
+      mergeCharacter(script.id, updated);
+      return true;
+    } catch (caught) {
+      error.value = toErrorMessage(caught);
+      return false;
+    }
+  }
+
+  /** Swaps one character of the open script for the server's version. */
+  function mergeCharacter(scriptId: string, updated: Character): void {
+    if (currentScript.value?.id !== scriptId) {
+      return;
+    }
+
+    currentScript.value = {
+      ...currentScript.value,
+      characters: currentScript.value.characters.map((character) =>
+        character.id === updated.id ? updated : character,
+      ),
+    };
+  }
+
+  /**
+   * Casts a role with a server voice (`null` clears it). A new voice makes the
+   * role's generated audio stale on the server, so a ready script is re-read to
+   * pick up the line states.
+   */
+  async function castVoice(characterId: string, voiceId: string | null): Promise<boolean> {
+    const script = currentScript.value;
+    if (script === null) {
+      return false;
+    }
+
+    error.value = null;
+
+    try {
+      const previous = script.characters.find((character) => character.id === characterId);
+      const updated = await api.castVoice(script.id, characterId, voiceId);
+      mergeCharacter(script.id, updated);
+
+      if (
+        previous !== undefined &&
+        previous.voiceId !== updated.voiceId &&
+        script.stage === 'ready'
+      ) {
+        await refreshCurrentScript();
+      }
+
+      return true;
+    } catch (caught) {
+      error.value = toErrorMessage(caught);
+      return false;
+    }
+  }
+
+  /** Saves the editor's text for a line of the open script. */
+  async function reviseLine(lineId: string, text: string): Promise<boolean> {
+    const script = currentScript.value;
+    if (script === null) {
+      return false;
+    }
+
+    error.value = null;
+
+    try {
+      const updated = await api.reviseLine(script.id, lineId, text);
+
       if (currentScript.value?.id === script.id) {
         currentScript.value = {
           ...currentScript.value,
-          characters: currentScript.value.characters.map((character) =>
-            character.id === updated.id ? updated : character,
+          scenes: currentScript.value.scenes.map((scene) =>
+            scene.id === updated.sceneId
+              ? {
+                  ...scene,
+                  lines: scene.lines.map((line: Line) => (line.id === updated.id ? updated : line)),
+                }
+              : scene,
           ),
         };
       }
@@ -320,6 +394,8 @@ export const useScriptStore = defineStore('script', () => {
     previewLoss,
     reparseScript,
     setCharacterGender,
+    castVoice,
+    reviseLine,
     deleteScript,
     refreshCurrentScript,
     watchParsing,
