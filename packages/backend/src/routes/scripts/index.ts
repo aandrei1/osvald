@@ -7,12 +7,16 @@ import { pipeline } from 'node:stream/promises';
 import type { MultipartFile } from '@fastify/multipart';
 import {
   apiErrorSchema,
+  castVoiceBodySchema,
   characterListResponseSchema,
   characterParamsSchema,
   characterSchema,
   idParamsSchema,
+  lineParamsSchema,
+  lineSchema,
   lossSummarySchema,
   noContentSchema,
+  reviseLineBodySchema,
   scriptDetailSchema,
   scriptListQuerySchema,
   scriptListResponseSchema,
@@ -155,7 +159,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         tags: ['scripts'],
         summary: "Correct a character's gender",
         description:
-          'Editor only. Overrides the detected gender. The value is kept when the script is parsed again.',
+          'Editor only, while the script is in review or ready. Overrides the detected gender. The value is kept when the script is parsed again.',
         security: [{ bearerAuth: [] }],
         params: characterParamsSchema,
         body: updateCharacterBodySchema,
@@ -165,6 +169,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
           401: apiErrorSchema,
           403: apiErrorSchema,
           404: apiErrorSchema,
+          409: apiErrorSchema,
         },
       },
     },
@@ -176,6 +181,71 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         request.body.gender,
       );
       return character;
+    },
+  );
+
+  app.put(
+    '/:id/characters/:characterId/voice',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: "Cast a character's voice",
+        description:
+          'Editor only, while the script is in review or ready. The voice must be one `GET /tts/voices` lists; `null` clears the casting. Rehearsal on every device then reads the role with it.',
+        security: [{ bearerAuth: [] }],
+        params: characterParamsSchema,
+        body: castVoiceBodySchema,
+        response: {
+          200: characterSchema,
+          400: apiErrorSchema,
+          401: apiErrorSchema,
+          403: apiErrorSchema,
+          404: apiErrorSchema,
+          409: apiErrorSchema,
+          503: apiErrorSchema,
+        },
+      },
+    },
+    async (request) => {
+      const { character } = await app.scriptFlow.castVoice(
+        { userId: request.user.sub },
+        request.params.id,
+        request.params.characterId,
+        request.body.voiceId,
+      );
+      return character;
+    },
+  );
+
+  app.patch(
+    '/:id/lines/:lineId',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'Correct the text of a line',
+        description:
+          'Editor only, while the script is in review or ready. The extracted text is kept as `originalText` while the revision differs from it. A reparse replaces revised text.',
+        security: [{ bearerAuth: [] }],
+        params: lineParamsSchema,
+        body: reviseLineBodySchema,
+        response: {
+          200: lineSchema,
+          400: apiErrorSchema,
+          401: apiErrorSchema,
+          403: apiErrorSchema,
+          404: apiErrorSchema,
+          409: apiErrorSchema,
+        },
+      },
+    },
+    async (request) => {
+      const { line } = await app.scriptFlow.reviseLine(
+        { userId: request.user.sub },
+        request.params.id,
+        request.params.lineId,
+        request.body.text,
+      );
+      return line;
     },
   );
 

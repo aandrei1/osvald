@@ -18,9 +18,11 @@ import {
   createFakeExtractionQueue,
   createFakeQueues,
   createFakeRedis,
+  createFakeVoiceCatalog,
   type FakeEmailSender,
   type FakeExtractionQueue,
   type FakeQueues,
+  type FakeVoiceCatalog,
 } from './fakes.js';
 
 /**
@@ -36,6 +38,8 @@ export interface TestApp {
   extraction: FakeExtractionQueue;
   /** Invitation e-mails `WorkspaceInvitations` sent. */
   emails: FakeEmailSender;
+  /** The voices a role can be cast with. */
+  voices: FakeVoiceCatalog;
   close(): Promise<void>;
 }
 
@@ -46,6 +50,7 @@ export async function createTestApp(
   const queues = createFakeQueues();
   const extraction = createFakeExtractionQueue();
   const emails = createFakeEmailSender();
+  const voices = createFakeVoiceCatalog();
 
   const app = await buildApp({
     db,
@@ -53,6 +58,7 @@ export async function createTestApp(
     queues: options.queues ?? queues.registry,
     extractionQueue: extraction,
     emailSender: emails,
+    voices,
     clock: options.clock,
   });
 
@@ -63,6 +69,7 @@ export async function createTestApp(
     queues,
     extraction,
     emails,
+    voices,
     async close(): Promise<void> {
       await app.close();
     },
@@ -105,6 +112,8 @@ export interface SeededScript {
   scriptId: string;
   sceneId: string;
   characterId: string;
+  /** The `HARPAGON` dialogue line. */
+  dialogueLineId: string;
 }
 
 /** One script in review with a scene, a character and a dialogue + direction line. */
@@ -165,26 +174,39 @@ export async function seedParsedScript(
     throw new Error('inserting a test scene returned no row');
   }
 
-  await db.insert(lines).values([
-    {
-      sceneId: scene.id,
-      characterId: character.id,
-      orderIndex: 0,
-      type: 'dialogue',
-      speakerLabel: 'HARPAGON',
-      text: 'Nimic, tată.',
-    },
-    {
-      sceneId: scene.id,
-      characterId: null,
-      orderIndex: 1,
-      type: 'direction',
-      speakerLabel: null,
-      text: '(Valère intră.)',
-    },
-  ]);
+  const insertedLines = await db
+    .insert(lines)
+    .values([
+      {
+        sceneId: scene.id,
+        characterId: character.id,
+        orderIndex: 0,
+        type: 'dialogue',
+        speakerLabel: 'HARPAGON',
+        text: 'Nimic, tată.',
+      },
+      {
+        sceneId: scene.id,
+        characterId: null,
+        orderIndex: 1,
+        type: 'direction',
+        speakerLabel: null,
+        text: '(Valère intră.)',
+      },
+    ])
+    .returning({ id: lines.id, orderIndex: lines.orderIndex });
 
-  return { scriptId: script.id, sceneId: scene.id, characterId: character.id };
+  const dialogue = insertedLines.find((line) => line.orderIndex === 0);
+  if (dialogue === undefined) {
+    throw new Error('inserting the test lines returned no dialogue');
+  }
+
+  return {
+    scriptId: script.id,
+    sceneId: scene.id,
+    characterId: character.id,
+    dialogueLineId: dialogue.id,
+  };
 }
 
 export interface MultipartPayload {

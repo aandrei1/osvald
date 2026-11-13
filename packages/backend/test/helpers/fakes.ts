@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import { vi, type Mock } from 'vitest';
 
+import { TtsServiceError } from '../../src/services/tts.client.js';
 import type { Clock } from '../../src/ports/clock.js';
 import type { EmailMessage, EmailSender } from '../../src/ports/email-sender.js';
 import type {
@@ -9,6 +10,7 @@ import type {
   ExtractionQueue,
   RunRef,
 } from '../../src/ports/extraction-queue.js';
+import type { VoiceCatalog } from '../../src/ports/voice-catalog.js';
 import type { QueueRegistry } from '../../src/queue/queues.js';
 
 /**
@@ -155,4 +157,29 @@ export function invitationTokenFrom(message: EmailMessage | undefined): string {
     throw new Error('the e-mail carries no invitation link');
   }
   return match[1];
+}
+
+/** The voices of the stand-in speech service. */
+export const FAKE_VOICES = ['piper:ro-alina', 'piper:ro-emil', 'mms:ro'] as const;
+
+/** A fixed voice list; `failNext()` simulates the speech service being down. */
+export interface FakeVoiceCatalog extends VoiceCatalog {
+  failNext(): void;
+}
+
+export function createFakeVoiceCatalog(): FakeVoiceCatalog {
+  let failing = false;
+
+  return {
+    async has(voiceId: string): Promise<boolean> {
+      if (failing) {
+        failing = false;
+        throw new TtsServiceError('TTS service is unreachable', 503);
+      }
+      return (FAKE_VOICES as readonly string[]).includes(voiceId);
+    },
+    failNext(): void {
+      failing = true;
+    },
+  };
 }

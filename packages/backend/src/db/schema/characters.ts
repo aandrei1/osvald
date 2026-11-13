@@ -25,6 +25,8 @@ export const characters = pgTable(
       .default(sql`ARRAY[]::text[]`),
     gender: genderEnum('gender').notNull().default('unknown'),
     genderSource: genderSourceEnum('gender_source').notNull().default('auto'),
+    /** The voice the editor cast (`<provider>:<voice>`); `null` until cast. */
+    voiceId: text('voice_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

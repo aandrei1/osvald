@@ -4,6 +4,7 @@ import { Queue, Worker, type Job } from 'bullmq';
 
 import { createBullmqExtractionQueue } from '../adapters/bullmq-extraction-queue.js';
 import { createLocalSourceFileStore } from '../adapters/local-source-file-store.js';
+import { createTtsVoiceCatalog } from '../adapters/tts-voice-catalog.js';
 import { env } from '../config/env.js';
 import { createDatabase } from '../db/client.js';
 import { ScriptProductionFlow, type RecoveryReport } from '../flows/script-production-flow.js';
@@ -11,6 +12,7 @@ import { createConsoleLogger, type Logger } from '../lib/logger.js';
 import { RuleBasedGenderClassifier } from '../parsing/gender/gender-classifier.js';
 import { systemClock } from '../ports/clock.js';
 import { createOcrClient } from '../services/ocr.client.js';
+import { createTtsClient } from '../services/tts.client.js';
 import { redisConnectionOptions } from './connection.js';
 import {
   SCRIPT_PARSING_QUEUE,
@@ -53,6 +55,7 @@ export function createScriptParsingWorker(logger: Logger): ScriptParsingWorkerHa
     db: database.db,
     extractionQueue: createBullmqExtractionQueue(queues.scriptParsing),
     sourceFiles: createLocalSourceFileStore(logger),
+    voices: createTtsVoiceCatalog(createTtsClient()),
     clock: systemClock,
     logger,
   });

@@ -3,6 +3,8 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import {
   apiErrorSchema,
   characterListResponseSchema,
+  characterSchema,
+  lineSchema,
   lossSummarySchema,
   scriptDetailSchema,
   scriptListResponseSchema,
@@ -144,6 +146,16 @@ describe.skipIf(database === null)('scripts routes', () => {
           url: `/scripts/${seeded.scriptId}/characters/${seeded.characterId}`,
           payload: { gender: 'female' },
         },
+        {
+          method: 'PUT',
+          url: `/scripts/${seeded.scriptId}/characters/${seeded.characterId}/voice`,
+          payload: { voiceId: 'piper:ro-alina' },
+        },
+        {
+          method: 'PATCH',
+          url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
+          payload: { text: 'Altceva.' },
+        },
       ] as const;
       for (const write of writes) {
         const response = await test.app.inject({ ...write, headers: bearer(member.token) });
@@ -205,6 +217,84 @@ describe.skipIf(database === null)('scripts routes', () => {
       expect(body.scenes).toHaveLength(1);
       expect(body.scenes[0]?.lines.map((line) => line.type)).toEqual(['dialogue', 'direction']);
       expect(body.characters.map((character) => character.name)).toEqual(['Harpagon']);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('revises a line and shows the extracted text beside it', async () => {
+    const test = await createTestApp(db());
+
+    try {
+      const user = await createTestUser(test.app, db());
+      const seeded = await seedParsedScript(db(), { workspaceId: user.workspaceId });
+
+      const response = await test.app.inject({
+        method: 'PATCH',
+        url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
+        headers: bearer(user.token),
+        payload: { text: '  Nimic, tăticule.  ' },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(lineSchema.parse(response.json())).toMatchObject({
+        text: 'Nimic, tăticule.',
+        originalText: 'Nimic, tată.',
+      });
+
+      const empty = await test.app.inject({
+        method: 'PATCH',
+        url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
+        headers: bearer(user.token),
+        payload: { text: '   ' },
+      });
+      expect(empty.statusCode).toBe(400);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('casts a voice, and says why it refuses one', async () => {
+    const test = await createTestApp(db());
+
+    try {
+      const user = await createTestUser(test.app, db());
+      const seeded = await seedParsedScript(db(), { workspaceId: user.workspaceId });
+      const url = `/scripts/${seeded.scriptId}/characters/${seeded.characterId}/voice`;
+
+      const cast = await test.app.inject({
+        method: 'PUT',
+        url,
+        headers: bearer(user.token),
+        payload: { voiceId: 'piper:ro-alina' },
+      });
+      expect(cast.statusCode).toBe(200);
+      expect(characterSchema.parse(cast.json()).voiceId).toBe('piper:ro-alina');
+
+      const unknown = await test.app.inject({
+        method: 'PUT',
+        url,
+        headers: bearer(user.token),
+        payload: { voiceId: 'piper:nobody' },
+      });
+      expect(unknown.statusCode).toBe(400);
+
+      test.voices.failNext();
+      const down = await test.app.inject({
+        method: 'PUT',
+        url,
+        headers: bearer(user.token),
+        payload: { voiceId: 'piper:ro-alina' },
+      });
+      expect(down.statusCode).toBe(503);
+
+      const detail = await test.app.inject({
+        method: 'GET',
+        url: `/scripts/${seeded.scriptId}`,
+        headers: bearer(user.token),
+      });
+      expect(
+        scriptDetailSchema.parse(detail.json()).characters.map((character) => character.voiceId),
+      ).toEqual(['piper:ro-alina']);
     } finally {
       await test.close();
     }

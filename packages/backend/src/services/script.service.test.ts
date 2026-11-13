@@ -53,6 +53,8 @@ const lineRow: LineRow = {
   type: 'direction',
   speakerLabel: null,
   text: '(Valère intră.)',
+  originalText: null,
+  audioState: 'none',
   createdAt,
   updatedAt,
 };
@@ -78,6 +80,7 @@ const characterRow: CharacterRow = {
   aliases: ['HARPAGON'],
   gender: 'male',
   genderSource: 'auto',
+  voiceId: null,
   createdAt,
   updatedAt,
 };
@@ -117,6 +120,8 @@ describe('mapLineRow', () => {
       type: 'direction',
       speakerLabel: null,
       text: '(Valère intră.)',
+      originalText: null,
+      audioState: 'none',
       createdAt: '2026-10-18T12:00:00.000Z',
       updatedAt: '2026-10-18T13:00:00.000Z',
     });
@@ -152,6 +157,7 @@ describe('mapCharacterRow', () => {
       aliases: ['HARPAGON'],
       gender: 'male',
       genderSource: 'auto',
+      voiceId: null,
       createdAt: '2026-10-18T12:00:00.000Z',
       updatedAt: '2026-10-18T13:00:00.000Z',
     });

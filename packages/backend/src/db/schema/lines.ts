@@ -1,3 +1,4 @@
+import { AUDIO_STATES } from '@osvald/shared';
 import { index, integer, pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 import { characters } from './characters.js';
@@ -8,6 +9,9 @@ import { scenes } from './scenes.js';
  * `dialogue` = spoken text, `direction` = stage direction.
  */
 export const lineTypeEnum = pgEnum('line_type', ['dialogue', 'direction']);
+
+/** Values come from `AUDIO_STATES` in `@osvald/shared`. */
+export const audioStateEnum = pgEnum('audio_state', AUDIO_STATES);
 
 export const lines = pgTable(
   'lines',
@@ -26,6 +30,10 @@ export const lines = pgTable(
     /** Name exactly as printed in the source document, e.g. `1st GRAVEDIGGER`. */
     speakerLabel: text('speaker_label'),
     text: text('text').notNull(),
+    /** The extracted text, kept while the editor's revision differs from it. */
+    originalText: text('original_text'),
+    /** Whether the stored Azure audio matches `text` and the character's voice. */
+    audioState: audioStateEnum('audio_state').notNull().default('none'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

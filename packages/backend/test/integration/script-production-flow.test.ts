@@ -1,8 +1,10 @@
-import { eq, sql } from 'drizzle-orm';
+import type { ScriptStage } from '@osvald/shared';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Database } from '../../src/db/client.js';
 import { characters } from '../../src/db/schema/characters.js';
+import { lines } from '../../src/db/schema/lines.js';
 import { scenes } from '../../src/db/schema/scenes.js';
 import { scripts } from '../../src/db/schema/scripts.js';
 import { workspaceMembers } from '../../src/db/schema/workspaces.js';
@@ -13,10 +15,20 @@ import {
   type ExtractionResult,
   type RunRef,
 } from '../../src/flows/script-production-flow.js';
-import { ForbiddenError, NotFoundError } from '../../src/lib/errors.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../../src/lib/errors.js';
 import type { Logger } from '../../src/lib/logger.js';
 import { parseScriptText } from '../../src/parsing/script-parser.js';
-import { createFakeClock, createFakeExtractionQueue } from '../helpers/fakes.js';
+import { TtsServiceError } from '../../src/services/tts.client.js';
+import {
+  createFakeClock,
+  createFakeExtractionQueue,
+  createFakeVoiceCatalog,
+} from '../helpers/fakes.js';
 import { addMember, insertUserWithWorkspace, tryCreateTestDatabase } from '../helpers/database.js';
 
 /**
@@ -70,17 +82,19 @@ const GRACE_MS = 60_000;
 function createFlow() {
   const extraction = createFakeExtractionQueue();
   const sourceFiles = { remove: vi.fn(async () => undefined) };
+  const voices = createFakeVoiceCatalog();
   const clock = createFakeClock();
 
   const flow = new ScriptProductionFlow({
     db: db(),
     extractionQueue: extraction,
     sourceFiles,
+    voices,
     clock,
     logger: silentLogger,
   });
 
-  return { flow, extraction, sourceFiles, clock };
+  return { flow, extraction, sourceFiles, voices, clock };
 }
 
 /** An editor of their own personal workspace. */
@@ -398,6 +412,8 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
         () => flow.delete(member, script.id),
         () => flow.previewDelete(member, script.id),
         () => flow.confirmGender(member, script.id, characterRow?.id ?? '', 'female'),
+        () => flow.castVoice(member, script.id, characterRow?.id ?? '', 'piper:ro-alina'),
+        () => flow.reviseLine(member, script.id, characterRow?.id ?? '', 'Altceva.'),
       ];
       for (const command of commands) {
         await expect(command()).rejects.toBeInstanceOf(ForbiddenError);
@@ -427,6 +443,245 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
       await expect(flow.reparse(editor, script.id)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(flow.reparse(member, script.id)).resolves.toMatchObject({
         kind: 'stage_changed',
+      });
+    });
+  });
+
+  describe('review', () => {
+    /** A script in review with the lines of `PLAY`. */
+    async function scriptInReview() {
+      const created = createFlow();
+      const actor = await createActor();
+      const { script } = await created.flow.startImport(actor, actor.workspaceId, upload());
+      await created.flow.onExtractionCompleted(lastRun(created.extraction), extractionOf(PLAY));
+
+      const [harpagon] = await db()
+        .select()
+        .from(characters)
+        .where(and(eq(characters.scriptId, script.id), eq(characters.name, 'Harpagon')));
+      const [line] = await db()
+        .select({ id: lines.id })
+        .from(lines)
+        .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+        .where(and(eq(scenes.scriptId, script.id), eq(lines.speakerLabel, 'HARPAGON')));
+
+      if (harpagon === undefined || line === undefined) {
+        throw new Error('the extraction saved no Harpagon line');
+      }
+
+      return { ...created, actor, script, characterId: harpagon.id, lineId: line.id };
+    }
+
+    async function lineRow(lineId: string) {
+      const [row] = await db().select().from(lines).where(eq(lines.id, lineId));
+      return row;
+    }
+
+    /** Puts the script in another stage without going through the flow. */
+    async function forceStage(scriptId: string, stage: ScriptStage): Promise<void> {
+      await db().update(scripts).set({ stage }).where(eq(scripts.id, scriptId));
+    }
+
+    describe('reviseLine', () => {
+      it('saves the text and keeps the extracted one', async () => {
+        const { flow, actor, script, lineId } = await scriptInReview();
+
+        const revised = await flow.reviseLine(actor, script.id, lineId, 'Nimic, tăticule.');
+
+        expect(revised.line).toMatchObject({
+          id: lineId,
+          text: 'Nimic, tăticule.',
+          originalText: 'Nimic, tată.',
+          audioState: 'none',
+        });
+      });
+
+      it('keeps the first extracted text through several revisions, and drops it on a restore', async () => {
+        const { flow, actor, script, lineId } = await scriptInReview();
+
+        await flow.reviseLine(actor, script.id, lineId, 'Prima.');
+        const second = await flow.reviseLine(actor, script.id, lineId, 'A doua.');
+        expect(second.line.originalText).toBe('Nimic, tată.');
+
+        const restored = await flow.reviseLine(actor, script.id, lineId, 'Nimic, tată.');
+        expect(restored.line.originalText).toBeNull();
+      });
+
+      it('marks generated audio stale and leaves the script ready', async () => {
+        const { flow, actor, script, lineId } = await scriptInReview();
+        await forceStage(script.id, 'ready');
+        await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
+
+        const revised = await flow.reviseLine(actor, script.id, lineId, 'Altfel.');
+
+        expect(revised.line.audioState).toBe('stale');
+        expect((await scriptRow(script.id))?.stage).toBe('ready');
+      });
+
+      it.each(['extracting', 'synthesizing', 'paused_budget', 'failed'] as const)(
+        'refuses while the script is %s',
+        async (stage) => {
+          const { flow, actor, script, lineId } = await scriptInReview();
+          await forceStage(script.id, stage);
+
+          await expect(flow.reviseLine(actor, script.id, lineId, 'Altfel.')).rejects.toBeInstanceOf(
+            ConflictError,
+          );
+          expect((await lineRow(lineId))?.text).toBe('Nimic, tată.');
+        },
+      );
+
+      it('answers 404 for a line of another script', async () => {
+        const { flow, actor, script } = await scriptInReview();
+        const other = await scriptInReview();
+
+        await expect(
+          flow.reviseLine(actor, script.id, other.lineId, 'Altfel.'),
+        ).rejects.toBeInstanceOf(NotFoundError);
+        expect((await lineRow(other.lineId))?.text).toBe('Nimic, tată.');
+      });
+
+      it('waits for a stage change in flight and then sees the new stage', async () => {
+        const { flow, actor, script, lineId } = await scriptInReview();
+
+        let release: () => void = () => undefined;
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let locked: () => void = () => undefined;
+        const isLocked = new Promise<void>((resolve) => {
+          locked = resolve;
+        });
+
+        // A submit that has moved the script to `synthesizing` but not committed yet.
+        const submitting = db().transaction(async (tx) => {
+          await tx.update(scripts).set({ stage: 'synthesizing' }).where(eq(scripts.id, script.id));
+          locked();
+          await released;
+        });
+        await isLocked;
+
+        const revising = flow.reviseLine(actor, script.id, lineId, 'Altfel.');
+        const settled = vi.fn();
+        void revising.then(settled, settled);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(settled).not.toHaveBeenCalled();
+
+        release();
+        await submitting;
+
+        await expect(revising).rejects.toBeInstanceOf(ConflictError);
+        expect((await lineRow(lineId))?.text).toBe('Nimic, tată.');
+      });
+    });
+
+    describe('confirmGender', () => {
+      it('is limited to review and ready', async () => {
+        const { flow, actor, script, characterId } = await scriptInReview();
+
+        await expect(
+          flow.confirmGender(actor, script.id, characterId, 'male'),
+        ).resolves.toMatchObject({ character: { gender: 'male', genderSource: 'manual' } });
+
+        await forceStage(script.id, 'synthesizing');
+        await expect(
+          flow.confirmGender(actor, script.id, characterId, 'female'),
+        ).rejects.toBeInstanceOf(ConflictError);
+      });
+    });
+
+    describe('castVoice', () => {
+      it('saves a voice the speech service offers', async () => {
+        const { flow, actor, script, characterId } = await scriptInReview();
+
+        const cast = await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina');
+
+        expect(cast.character.voiceId).toBe('piper:ro-alina');
+      });
+
+      it('refuses an unknown voice and keeps the casting', async () => {
+        const { flow, actor, script, characterId } = await scriptInReview();
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina');
+
+        await expect(
+          flow.castVoice(actor, script.id, characterId, 'piper:nobody'),
+        ).rejects.toBeInstanceOf(BadRequestError);
+
+        const [row] = await db().select().from(characters).where(eq(characters.id, characterId));
+        expect(row?.voiceId).toBe('piper:ro-alina');
+      });
+
+      it('does not mistake an outage of the speech service for an unknown voice', async () => {
+        const { flow, voices, actor, script, characterId } = await scriptInReview();
+        voices.failNext();
+
+        await expect(
+          flow.castVoice(actor, script.id, characterId, 'piper:ro-alina'),
+        ).rejects.toBeInstanceOf(TtsServiceError);
+      });
+
+      it('clears the casting with null', async () => {
+        const { flow, actor, script, characterId } = await scriptInReview();
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina');
+
+        const cleared = await flow.castVoice(actor, script.id, characterId, null);
+
+        expect(cleared.character.voiceId).toBeNull();
+      });
+
+      it("turns the role's generated audio stale only when the voice really changes", async () => {
+        const { flow, actor, script, characterId, lineId } = await scriptInReview();
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina');
+        await forceStage(script.id, 'ready');
+        await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
+
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina');
+        expect((await lineRow(lineId))?.audioState).toBe('up_to_date');
+
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-emil');
+        expect((await lineRow(lineId))?.audioState).toBe('stale');
+      });
+
+      it('is refused while audio is being generated', async () => {
+        const { flow, actor, script, characterId } = await scriptInReview();
+        await forceStage(script.id, 'synthesizing');
+
+        await expect(
+          flow.castVoice(actor, script.id, characterId, 'piper:ro-alina'),
+        ).rejects.toBeInstanceOf(ConflictError);
+      });
+    });
+
+    describe('reparse', () => {
+      it('keeps the cast voices and manual genders, and drops revised text', async () => {
+        const { flow, extraction, actor, script, characterId, lineId } = await scriptInReview();
+        await flow.confirmGender(actor, script.id, characterId, 'male');
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-emil');
+        await flow.reviseLine(actor, script.id, lineId, 'Altfel.');
+
+        const preview = await flow.previewReparse(actor, script.id);
+        expect(preview.editedLineCount).toBe(1);
+
+        await flow.reparse(actor, script.id);
+        await flow.onExtractionCompleted(lastRun(extraction), extractionOf(PLAY));
+
+        const [harpagon] = await db()
+          .select()
+          .from(characters)
+          .where(and(eq(characters.scriptId, script.id), eq(characters.name, 'Harpagon')));
+        expect(harpagon).toMatchObject({
+          gender: 'male',
+          genderSource: 'manual',
+          voiceId: 'piper:ro-emil',
+        });
+
+        const texts = await db()
+          .select({ text: lines.text })
+          .from(lines)
+          .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+          .where(eq(scenes.scriptId, script.id));
+        expect(texts.map((row) => row.text)).not.toContain('Altfel.');
+        expect((await flow.previewReparse(actor, script.id)).editedLineCount).toBe(0);
       });
     });
   });

@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import {
   canRunStep,
+  isReviewStage,
   type Character,
   type Gender,
+  type Line,
   type LossSummary,
   type Script,
   type ScriptFlowStep,
@@ -17,17 +19,22 @@ import { characters } from '../db/schema/characters.js';
 import { lines } from '../db/schema/lines.js';
 import { scenes } from '../db/schema/scenes.js';
 import { scripts, type ScriptRow } from '../db/schema/scripts.js';
-import { BadRequestError, ConflictError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import type { Logger } from '../lib/logger.js';
 import type { ParsedScript } from '../parsing/script-parser.js';
 import type { Clock } from '../ports/clock.js';
 import type { ExtractionQueue, RunRef } from '../ports/extraction-queue.js';
 import type { SourceFileStore } from '../ports/source-file-store.js';
+import type { VoiceCatalog } from '../ports/voice-catalog.js';
 import {
+  countRevisedLines,
   insertScript,
   mapScriptRow,
+  markCharacterAudioStale,
+  reviseLineText,
   saveParseResult,
   setCharacterGender,
+  setCharacterVoice,
 } from '../services/script.service.js';
 import { authorizeScript, authorizeWorkspace, type Actor } from './authorization.js';
 
@@ -63,6 +70,11 @@ export interface CharacterUpdated {
   character: Character;
 }
 
+export interface LineRevised {
+  kind: 'line_revised';
+  line: Line;
+}
+
 /** A reaction for a run that is no longer current (reparsed, deleted, already handled). */
 export interface StaleReaction {
   kind: 'stale';
@@ -90,6 +102,8 @@ export interface ScriptProductionFlowDeps {
   db: Database;
   extractionQueue: ExtractionQueue;
   sourceFiles: SourceFileStore;
+  /** The voices a role may be cast with. */
+  voices: VoiceCatalog;
   clock: Clock;
   logger: Logger;
   /** Run id generator; tests pin it. */
@@ -127,7 +141,6 @@ function stale(run: RunRef): StaleReaction {
  * is no longer the script's is ignored, so an old job cannot overwrite a newer
  * reparse.
  *
- * TODO: [Etapa 3] reviseLine and castVoice; limit confirmGender to `in_review` and `ready`.
  * TODO: [Etapa 4] previewVoice, estimateSynthesis, submitForSynthesis, stopSynthesis, resumeSynthesis
  * and the synthesis reactions.
  */
@@ -135,6 +148,7 @@ export class ScriptProductionFlow {
   private readonly db: Database;
   private readonly extractionQueue: ExtractionQueue;
   private readonly sourceFiles: SourceFileStore;
+  private readonly voices: VoiceCatalog;
   private readonly clock: Clock;
   private readonly logger: Logger;
   private readonly newRunId: () => string;
@@ -143,6 +157,7 @@ export class ScriptProductionFlow {
     this.db = deps.db;
     this.extractionQueue = deps.extractionQueue;
     this.sourceFiles = deps.sourceFiles;
+    this.voices = deps.voices;
     this.clock = deps.clock;
     this.logger = deps.logger;
     this.newRunId = deps.newRunId ?? randomUUID;
@@ -223,7 +238,10 @@ export class ScriptProductionFlow {
     }
   }
 
-  /** Corrects a role's gender; `manual` keeps it through every reparse. */
+  /**
+   * Corrects a role's gender; `manual` keeps it through every reparse. Only
+   * while the script is in review or ready.
+   */
   async confirmGender(
     actor: Actor,
     scriptId: string,
@@ -231,7 +249,64 @@ export class ScriptProductionFlow {
     gender: Gender,
   ): Promise<CharacterUpdated> {
     const row = await this.authorize(actor, scriptId, 'script:edit');
-    const character = await setCharacterGender(this.db, row.id, characterId, gender);
+
+    const character = await this.db.transaction(async (tx) => {
+      await this.lockForReview(tx, row.id);
+      return setCharacterGender(tx, row.id, characterId, gender);
+    });
+
+    return { kind: 'character_updated', character };
+  }
+
+  /**
+   * Saves a corrected text for one line, in `in_review` or `ready`. In `ready`
+   * the line's audio turns stale; the script stays `ready`, and the next
+   * submit regenerates only what changed.
+   */
+  async reviseLine(
+    actor: Actor,
+    scriptId: string,
+    lineId: string,
+    text: string,
+  ): Promise<LineRevised> {
+    const row = await this.authorize(actor, scriptId, 'script:edit');
+
+    const line = await this.db.transaction(async (tx) => {
+      await this.lockForReview(tx, row.id);
+      return reviseLineText(tx, row.id, lineId, text);
+    });
+
+    return { kind: 'line_revised', line };
+  }
+
+  /**
+   * Casts a role with a voice, or clears it with `null`. The voice must be one
+   * the speech service offers. Casting a different voice in `ready` turns the
+   * role's generated audio stale.
+   */
+  async castVoice(
+    actor: Actor,
+    scriptId: string,
+    characterId: string,
+    voiceId: string | null,
+  ): Promise<CharacterUpdated> {
+    const row = await this.authorize(actor, scriptId, 'script:edit');
+
+    if (voiceId !== null && !(await this.voices.has(voiceId))) {
+      throw new BadRequestError(`"${voiceId}" is not a voice the speech service offers`);
+    }
+
+    const character = await this.db.transaction(async (tx) => {
+      await this.lockForReview(tx, row.id);
+
+      const cast = await setCharacterVoice(tx, row.id, characterId, voiceId);
+      if (cast.changed) {
+        await markCharacterAudioStale(tx, row.id, characterId);
+      }
+
+      return cast.character;
+    });
+
     return { kind: 'character_updated', character };
   }
 
@@ -355,6 +430,29 @@ export class ScriptProductionFlow {
     return authorizeScript(this.db, actor, scriptId, permission);
   }
 
+  /**
+   * Locks the script row and checks, on the locked row, that it is still being
+   * reviewed. The lock makes a revision and a submit take turns, so a line
+   * cannot change under a synthesis that has just started.
+   */
+  private async lockForReview(tx: Executor, scriptId: string): Promise<void> {
+    const [current] = await tx
+      .select({ stage: scripts.stage })
+      .from(scripts)
+      .where(eq(scripts.id, scriptId))
+      .for('update');
+
+    if (current === undefined) {
+      throw new NotFoundError('Script', scriptId);
+    }
+
+    if (!isReviewStage(current.stage)) {
+      throw new ConflictError(
+        `Text, genders and voices cannot be changed while the script is ${current.stage}`,
+      );
+    }
+  }
+
   private assertCanRun(step: ScriptFlowStep, row: ScriptRow): void {
     if (!canRunStep(step, row.stage)) {
       throw new ConflictError(`"${step}" is not possible while the script is ${row.stage}`);
@@ -441,9 +539,10 @@ export class ScriptProductionFlow {
   }
 
   private async lossSummary(scriptId: string): Promise<LossSummary> {
-    const [sceneCount, characterCount, [lineRow]] = await Promise.all([
+    const [sceneCount, characterCount, editedLineCount, [lineRow]] = await Promise.all([
       this.db.$count(scenes, eq(scenes.scriptId, scriptId)),
       this.db.$count(characters, eq(characters.scriptId, scriptId)),
+      countRevisedLines(this.db, scriptId),
       this.db
         .select({ value: count() })
         .from(lines)
@@ -455,8 +554,7 @@ export class ScriptProductionFlow {
       sceneCount,
       lineCount: lineRow?.value ?? 0,
       characterCount,
-      // TODO: [Etapa 3] Count lines whose text the editor revised.
-      editedLineCount: 0,
+      editedLineCount,
       // TODO: [Etapa 4] Sum the Azure characters behind this script's stored audio.
       synthesizedCharacterCount: 0,
     };

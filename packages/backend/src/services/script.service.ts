@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import type {
   Character,
   Gender,
@@ -52,6 +52,8 @@ export function mapLineRow(row: LineRow): Line {
     type: row.type,
     speakerLabel: row.speakerLabel,
     text: row.text,
+    originalText: row.originalText,
+    audioState: row.audioState,
     createdAt: toIsoDateTime(row.createdAt),
     updatedAt: toIsoDateTime(row.updatedAt),
   };
@@ -82,6 +84,7 @@ export function mapCharacterRow(row: CharacterRow): Character {
     aliases: row.aliases,
     gender: row.gender,
     genderSource: row.genderSource,
+    voiceId: row.voiceId,
     createdAt: toIsoDateTime(row.createdAt),
     updatedAt: toIsoDateTime(row.updatedAt),
   };
@@ -228,8 +231,10 @@ function chunk<T>(items: T[], size: number): T[][] {
  * left half-parsed. The delete at the top makes it idempotent (lines go with
  * their scenes via `ON DELETE CASCADE`).
  *
- * A gender the actor set by hand is carried over by character name; every
- * other gender comes from `genderByName`, the classifier's fresh guess.
+ * A gender the editor set by hand and a voice they cast are carried over by
+ * character name; every other gender comes from `genderByName`, the
+ * classifier's fresh guess. Text they revised is not: the new extraction
+ * replaces it, which is what the reparse warning says.
  */
 export async function saveParseResult(
   tx: Executor,
@@ -237,11 +242,21 @@ export async function saveParseResult(
   parsed: ParsedScript,
   options: { genderByName?: ReadonlyMap<string, Gender> } = {},
 ): Promise<SaveParseResultSummary> {
-  const manualGenders = await tx
-    .select({ name: characters.name, gender: characters.gender })
+  const previous = await tx
+    .select({
+      name: characters.name,
+      gender: characters.gender,
+      genderSource: characters.genderSource,
+      voiceId: characters.voiceId,
+    })
     .from(characters)
-    .where(and(eq(characters.scriptId, scriptId), eq(characters.genderSource, 'manual')));
-  const manualGenderByName = new Map(manualGenders.map((row) => [row.name, row.gender]));
+    .where(eq(characters.scriptId, scriptId));
+  const manualGenderByName = new Map(
+    previous.filter((row) => row.genderSource === 'manual').map((row) => [row.name, row.gender]),
+  );
+  const voiceByName = new Map(
+    previous.flatMap((row) => (row.voiceId === null ? [] : [[row.name, row.voiceId] as const])),
+  );
 
   await tx.delete(scenes).where(eq(scenes.scriptId, scriptId));
   await tx.delete(characters).where(eq(characters.scriptId, scriptId));
@@ -259,6 +274,7 @@ export async function saveParseResult(
         aliases: character.aliases,
         gender: manual ?? options.genderByName?.get(character.name) ?? 'unknown',
         genderSource: manual === undefined ? 'auto' : 'manual',
+        voiceId: voiceByName.get(character.name) ?? null,
       };
     });
 
@@ -331,7 +347,7 @@ export async function saveParseResult(
 
 /** Sets a role's gender by hand; `manual` keeps it through every reparse. */
 export async function setCharacterGender(
-  db: Database,
+  db: Executor,
   scriptId: string,
   characterId: string,
   gender: Gender,
@@ -347,6 +363,131 @@ export async function setCharacterGender(
   }
 
   return mapCharacterRow(row);
+}
+
+/** Casts a role with a voice (or clears it with `null`) and reports whether it changed. */
+export async function setCharacterVoice(
+  executor: Executor,
+  scriptId: string,
+  characterId: string,
+  voiceId: string | null,
+): Promise<{ character: Character; changed: boolean }> {
+  const [current] = await executor
+    .select({ voiceId: characters.voiceId })
+    .from(characters)
+    .where(and(eq(characters.id, characterId), eq(characters.scriptId, scriptId)))
+    .for('update');
+
+  if (current === undefined) {
+    throw new NotFoundError('Character', characterId);
+  }
+
+  const [row] = await executor
+    .update(characters)
+    .set({ voiceId, updatedAt: new Date() })
+    .where(eq(characters.id, characterId))
+    .returning();
+
+  if (row === undefined) {
+    throw new NotFoundError('Character', characterId);
+  }
+
+  return { character: mapCharacterRow(row), changed: current.voiceId !== voiceId };
+}
+
+/**
+ * Marks the role's generated audio stale: a different voice means the lines
+ * must be synthesised again.
+ *
+ * TODO: [Etapa 4] A switch to an offline voice should reset the lines to `none`
+ * instead, since no Azure audio is wanted for them any more.
+ */
+export async function markCharacterAudioStale(
+  executor: Executor,
+  scriptId: string,
+  characterId: string,
+): Promise<void> {
+  const sceneIds = executor
+    .select({ id: scenes.id })
+    .from(scenes)
+    .where(eq(scenes.scriptId, scriptId));
+
+  await executor
+    .update(lines)
+    .set({ audioState: 'stale', updatedAt: new Date() })
+    .where(
+      and(
+        eq(lines.characterId, characterId),
+        eq(lines.audioState, 'up_to_date'),
+        inArray(lines.sceneId, sceneIds),
+      ),
+    );
+}
+
+/**
+ * Saves the editor's text for a line.
+ *
+ * The extracted text is kept in `originalText` as long as the revision differs
+ * from it, so the review screen can show what changed and the reparse warning
+ * can count the lines that would lose a correction. Audio generated from the
+ * old text becomes stale.
+ */
+export async function reviseLineText(
+  executor: Executor,
+  scriptId: string,
+  lineId: string,
+  text: string,
+): Promise<Line> {
+  const sceneIds = executor
+    .select({ id: scenes.id })
+    .from(scenes)
+    .where(eq(scenes.scriptId, scriptId));
+
+  const [current] = await executor
+    .select()
+    .from(lines)
+    .where(and(eq(lines.id, lineId), inArray(lines.sceneId, sceneIds)))
+    .for('update');
+
+  if (current === undefined) {
+    throw new NotFoundError('Line', lineId);
+  }
+
+  if (current.text === text) {
+    return mapLineRow(current);
+  }
+
+  const extracted = current.originalText ?? current.text;
+
+  const [row] = await executor
+    .update(lines)
+    .set({
+      text,
+      originalText: text === extracted ? null : extracted,
+      audioState: current.audioState === 'up_to_date' ? 'stale' : current.audioState,
+      updatedAt: new Date(),
+    })
+    .where(eq(lines.id, lineId))
+    .returning();
+
+  if (row === undefined) {
+    throw new NotFoundError('Line', lineId);
+  }
+
+  return mapLineRow(row);
+}
+
+/** Lines whose text the editor revised. */
+export async function countRevisedLines(executor: Executor, scriptId: string): Promise<number> {
+  const sceneIds = executor
+    .select({ id: scenes.id })
+    .from(scenes)
+    .where(eq(scenes.scriptId, scriptId));
+
+  return executor.$count(
+    lines,
+    and(isNotNull(lines.originalText), inArray(lines.sceneId, sceneIds)),
+  );
 }
 
 /*

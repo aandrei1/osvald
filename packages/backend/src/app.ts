@@ -15,6 +15,7 @@ import type { Redis } from 'ioredis';
 import { createBullmqExtractionQueue } from './adapters/bullmq-extraction-queue.js';
 import { createLocalSourceFileStore } from './adapters/local-source-file-store.js';
 import { createSmtpEmailSender } from './adapters/smtp-email-sender.js';
+import { createTtsVoiceCatalog } from './adapters/tts-voice-catalog.js';
 import { corsOrigins, env } from './config/env.js';
 import { createDatabase, type Database } from './db/client.js';
 import { ScriptProductionFlow } from './flows/script-production-flow.js';
@@ -27,9 +28,11 @@ import { systemClock, type Clock } from './ports/clock.js';
 import type { EmailSender } from './ports/email-sender.js';
 import type { ExtractionQueue } from './ports/extraction-queue.js';
 import type { SourceFileStore } from './ports/source-file-store.js';
+import type { VoiceCatalog } from './ports/voice-catalog.js';
 import { createRedisClient } from './queue/connection.js';
 import { createQueueRegistry, type QueueRegistry } from './queue/queues.js';
 import { registerRoutes } from './routes/index.js';
+import { createTtsClient } from './services/tts.client.js';
 
 /**
  * Dependencies a test may substitute.
@@ -46,6 +49,8 @@ export interface BuildAppOptions {
   /** Ports of `ScriptProductionFlow`; default to BullMQ, the local disk and the system clock. */
   extractionQueue?: ExtractionQueue;
   sourceFiles?: SourceFileStore;
+  /** The voices a role can be cast with; defaults to the TTS service's list. */
+  voices?: VoiceCatalog;
   clock?: Clock;
   /** Invitation e-mail; defaults to SMTP at `SMTP_URL`. */
   emailSender?: EmailSender;
@@ -132,6 +137,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       db: database.db,
       extractionQueue: options.extractionQueue ?? createBullmqExtractionQueue(queues.scriptParsing),
       sourceFiles: options.sourceFiles ?? createLocalSourceFileStore(app.log),
+      voices: options.voices ?? createTtsVoiceCatalog(createTtsClient()),
       clock: options.clock ?? systemClock,
       logger: app.log,
     }),
