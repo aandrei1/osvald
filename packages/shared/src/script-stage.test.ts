@@ -6,6 +6,7 @@ import {
   SCRIPT_TRANSITIONS,
   canRunStep,
   isRehearsableStage,
+  isReviewStage,
   isWorkStage,
 } from './script-stage.js';
 
@@ -69,5 +70,11 @@ describe('stage groups', () => {
       'paused_budget',
       'ready',
     ]);
+  });
+});
+
+describe('isReviewStage', () => {
+  it('allows revising only while the lines are idle and complete', () => {
+    expect(SCRIPT_STAGES.filter(isReviewStage)).toEqual(['in_review', 'ready']);
   });
 });

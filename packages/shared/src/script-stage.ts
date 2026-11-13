@@ -40,6 +40,19 @@ export const SCRIPT_REHEARSABLE_STAGES = [
   'ready',
 ] as const satisfies readonly ScriptStage[];
 
+/**
+ * Stages in which the editor may revise text, genders and voices. Not while
+ * audio is being generated, and not before the lines exist.
+ */
+export const SCRIPT_REVIEW_STAGES = [
+  'in_review',
+  'ready',
+] as const satisfies readonly ScriptStage[];
+
+export function isReviewStage(stage: ScriptStage): boolean {
+  return (SCRIPT_REVIEW_STAGES as readonly ScriptStage[]).includes(stage);
+}
+
 export function isWorkStage(stage: ScriptStage): stage is ScriptWorkStage {
   return (SCRIPT_WORK_STAGES as readonly ScriptStage[]).includes(stage);
 }

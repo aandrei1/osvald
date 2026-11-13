@@ -19,6 +19,11 @@ export const characterSchema = z.object({
   /** Drives which voices the role is cast with. */
   gender: genderSchema,
   genderSource: genderSourceSchema,
+  /**
+   * The voice the editor cast for the role (`<provider>:<voice>`, see
+   * `ttsVoiceSchema`). `null` until cast; rehearsal then picks one by gender.
+   */
+  voiceId: z.string().min(1).max(200).nullable(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
 });
@@ -26,6 +31,7 @@ export type Character = z.infer<typeof characterSchema>;
 
 export const characterInputSchema = characterSchema.omit({
   id: true,
+  voiceId: true,
   scriptId: true,
   createdAt: true,
   updatedAt: true,
@@ -37,6 +43,12 @@ export const updateCharacterBodySchema = z.object({
   gender: genderSchema,
 });
 export type UpdateCharacterBody = z.infer<typeof updateCharacterBodySchema>;
+
+/** Body of `PUT /scripts/:id/characters/:characterId/voice`; `null` clears the casting. */
+export const castVoiceBodySchema = z.object({
+  voiceId: z.string().min(1).max(200).nullable(),
+});
+export type CastVoiceBody = z.infer<typeof castVoiceBodySchema>;
 
 export const characterParamsSchema = z.object({
   id: idSchema,
