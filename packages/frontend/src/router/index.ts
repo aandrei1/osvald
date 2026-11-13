@@ -26,6 +26,13 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/scripts/:id/review',
+    name: 'script-review',
+    component: () => import('@/views/ScriptReviewPage.vue'),
+    props: true,
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/scripts/:id/rehearse',
     name: 'rehearsal',
     component: () => import('@/views/RehearsalPage.vue'),

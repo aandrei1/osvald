@@ -21,8 +21,8 @@ import {
   IonToolbar,
   alertController,
 } from '@ionic/vue';
-import { isRehearsableStage } from '@osvald/shared';
-import { playCircleOutline, refreshOutline, trashOutline } from 'ionicons/icons';
+import { isRehearsableStage, isReviewStage } from '@osvald/shared';
+import { createOutline, playCircleOutline, refreshOutline, trashOutline } from 'ionicons/icons';
 import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 
@@ -51,6 +51,13 @@ const canReparse = computed(
 );
 const canDelete = computed(
   () => script.value !== null && workspaceStore.canIn(script.value.workspaceId, 'script:delete'),
+);
+/** Text, genders and voices are the editor's to review, while the script is in review or ready. */
+const canReview = computed(
+  () =>
+    script.value !== null &&
+    isReviewStage(script.value.stage) &&
+    workspaceStore.canIn(script.value.workspaceId, 'script:edit'),
 );
 const isPending = computed(() => script.value?.stage === 'extracting');
 const isReady = computed(() => script.value !== null && isRehearsableStage(script.value.stage));
@@ -247,6 +254,15 @@ async function confirmDelete(): Promise<void> {
           </ion-list>
 
           <div class="secondary">
+            <ion-button
+              v-if="canReview"
+              fill="outline"
+              size="small"
+              @click="router.push({ name: 'script-review', params: { id } })"
+            >
+              <ion-icon slot="start" :icon="createOutline" />
+              Review text and voices
+            </ion-button>
             <ion-button
               v-if="canReparse && script.sourceFileName !== null && script.description === null"
               fill="clear"
