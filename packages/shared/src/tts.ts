@@ -46,3 +46,11 @@ export const synthesizeSpeechBodySchema = z.object({
   voiceId: z.string().min(1),
 });
 export type SynthesizeSpeechBody = z.infer<typeof synthesizeSpeechBodySchema>;
+
+/** Provider prefix of the metered voices; their characters count against the monthly budget. */
+export const METERED_VOICE_PREFIX = 'azure:';
+
+/** Whether speaking with `voiceId` spends the shared monthly character budget. */
+export function isMeteredVoice(voiceId: string): boolean {
+  return voiceId.startsWith(METERED_VOICE_PREFIX);
+}

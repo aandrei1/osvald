@@ -26,6 +26,7 @@ export const WORKSPACE_PERMISSIONS = [
   'script:reparse',
   'script:delete',
   'script:edit',
+  'script:synthesize',
 ] as const;
 export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];
 
@@ -36,7 +37,8 @@ export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];
  * Members do not change voices or text: a changed Azure voice means the audio
  * has to be generated again.
  *
- * TODO: [Etapa 4] Add `script:synthesize` for submit, stop and resume.
+ * `script:synthesize` covers estimate, submit, stop, resume and Azure previews:
+ * they spend the shared monthly quota.
  */
 export const ROLE_PERMISSIONS = {
   editor: WORKSPACE_PERMISSIONS,

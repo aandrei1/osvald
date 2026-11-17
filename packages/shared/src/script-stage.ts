@@ -82,6 +82,7 @@ export const SCRIPT_FLOW_STEPS = [
   'submitForSynthesis',
   'onSynthesisCompleted',
   'onSynthesisPaused',
+  'onSynthesisFailed',
   'stopSynthesis',
   'resumeSynthesis',
   'delete',
@@ -110,6 +111,7 @@ export const SCRIPT_TRANSITIONS = {
   submitForSynthesis: { from: ['in_review', 'ready'], to: 'synthesizing' },
   onSynthesisCompleted: { from: ['synthesizing'], to: 'ready' },
   onSynthesisPaused: { from: ['synthesizing'], to: 'paused_budget' },
+  onSynthesisFailed: { from: ['synthesizing'], to: 'in_review' },
   stopSynthesis: { from: ['synthesizing', 'paused_budget'], to: 'in_review' },
   resumeSynthesis: { from: ['paused_budget'], to: 'synthesizing' },
   delete: { from: 'any', to: null },
@@ -145,3 +147,29 @@ export const lossSummarySchema = z.object({
   synthesizedCharacterCount: z.number().int().nonnegative(),
 });
 export type LossSummary = z.infer<typeof lossSummarySchema>;
+
+/* -------------------------------------------------------------------------- */
+/* Synthesis                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** What generating the audio of a script would spend, shown before the editor submits. */
+export const synthesisEstimateSchema = z.object({
+  /** Lines with an Azure voice whose audio is missing or stale. */
+  lineCount: z.number().int().nonnegative(),
+  /** Their characters. Azure bills a few more (escaped `&`, `<`, `>`). */
+  characterCount: z.number().int().nonnegative(),
+  /** What is left of this month's budget. */
+  remainingCharacters: z.number().int().nonnegative(),
+  /** `characterCount` as a share of `remainingCharacters`, rounded up; 100 when nothing is left. */
+  percentOfRemaining: z.number().int().nonnegative(),
+  /** Whether the budget covers `characterCount`; if not, the run pauses part-way. */
+  fitsBudget: z.boolean(),
+});
+export type SynthesisEstimate = z.infer<typeof synthesisEstimateSchema>;
+
+/** Body of an Azure voice preview. */
+export const previewVoiceBodySchema = z.object({
+  text: z.string().min(1).max(2_000),
+  voiceId: z.string().min(1),
+});
+export type PreviewVoiceBody = z.infer<typeof previewVoiceBodySchema>;
