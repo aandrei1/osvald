@@ -11,6 +11,7 @@ import {
   characterListResponseSchema,
   characterParamsSchema,
   characterSchema,
+  expectedStageSchema,
   idParamsSchema,
   lineParamsSchema,
   lineSchema,
@@ -179,6 +180,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         request.params.id,
         request.params.characterId,
         request.body.gender,
+        request.body.expectedStage,
       );
       return character;
     },
@@ -212,6 +214,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         request.params.id,
         request.params.characterId,
         request.body.voiceId,
+        request.body.expectedStage,
       );
       return character;
     },
@@ -244,6 +247,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         request.params.id,
         request.params.lineId,
         request.body.text,
+        request.body.expectedStage,
       );
       return line;
     },
@@ -358,6 +362,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
           'Editor only. Allowed in every stage, under a new run. The current scenes, characters and lines are replaced once the new extraction completes; text corrected by hand is lost, manual genders are kept.',
         security: [{ bearerAuth: [] }],
         params: idParamsSchema,
+        body: expectedStageSchema,
         response: {
           202: stageChangedResponseSchema,
           400: apiErrorSchema,
@@ -372,6 +377,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
       const { script } = await app.scriptFlow.reparse(
         { userId: request.user.sub },
         request.params.id,
+        request.body.expectedStage,
       );
       return reply.status(202).send({ script });
     },
@@ -404,19 +410,26 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
       schema: {
         tags: ['scripts'],
         summary: 'Delete a script and everything parsed from it',
-        description: 'Editor only.',
+        description:
+          'Editor only. `expectedStage` is the stage the client last saw; 409 when the script has moved on.',
         security: [{ bearerAuth: [] }],
         params: idParamsSchema,
+        querystring: expectedStageSchema,
         response: {
           204: noContentSchema,
           401: apiErrorSchema,
           403: apiErrorSchema,
           404: apiErrorSchema,
+          409: apiErrorSchema,
         },
       },
     },
     async (request, reply) => {
-      await app.scriptFlow.delete({ userId: request.user.sub }, request.params.id);
+      await app.scriptFlow.delete(
+        { userId: request.user.sub },
+        request.params.id,
+        request.query.expectedStage,
+      );
       return reply.status(204).send(null);
     },
   );

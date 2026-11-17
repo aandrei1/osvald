@@ -137,24 +137,28 @@ describe.skipIf(database === null)('scripts routes', () => {
       }
 
       const writes = [
-        { method: 'POST', url: `/scripts/${seeded.scriptId}/reparse` },
+        {
+          method: 'POST',
+          url: `/scripts/${seeded.scriptId}/reparse`,
+          payload: { expectedStage: 'in_review' },
+        },
         { method: 'GET', url: `/scripts/${seeded.scriptId}/reparse-preview` },
         { method: 'GET', url: `/scripts/${seeded.scriptId}/delete-preview` },
-        { method: 'DELETE', url: `/scripts/${seeded.scriptId}` },
+        { method: 'DELETE', url: `/scripts/${seeded.scriptId}?expectedStage=in_review` },
         {
           method: 'PATCH',
           url: `/scripts/${seeded.scriptId}/characters/${seeded.characterId}`,
-          payload: { gender: 'female' },
+          payload: { gender: 'female', expectedStage: 'in_review' },
         },
         {
           method: 'PUT',
           url: `/scripts/${seeded.scriptId}/characters/${seeded.characterId}/voice`,
-          payload: { voiceId: 'piper:ro-alina' },
+          payload: { voiceId: 'piper:ro-alina', expectedStage: 'in_review' },
         },
         {
           method: 'PATCH',
           url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
-          payload: { text: 'Altceva.' },
+          payload: { text: 'Altceva.', expectedStage: 'in_review' },
         },
       ] as const;
       for (const write of writes) {
@@ -233,7 +237,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'PATCH',
         url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
         headers: bearer(user.token),
-        payload: { text: '  Nimic, tăticule.  ' },
+        payload: { text: '  Nimic, tăticule.  ', expectedStage: 'in_review' },
       });
       expect(response.statusCode).toBe(200);
       expect(lineSchema.parse(response.json())).toMatchObject({
@@ -245,7 +249,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'PATCH',
         url: `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`,
         headers: bearer(user.token),
-        payload: { text: '   ' },
+        payload: { text: '   ', expectedStage: 'in_review' },
       });
       expect(empty.statusCode).toBe(400);
     } finally {
@@ -265,7 +269,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'PUT',
         url,
         headers: bearer(user.token),
-        payload: { voiceId: 'piper:ro-alina' },
+        payload: { voiceId: 'piper:ro-alina', expectedStage: 'in_review' },
       });
       expect(cast.statusCode).toBe(200);
       expect(characterSchema.parse(cast.json()).voiceId).toBe('piper:ro-alina');
@@ -274,7 +278,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'PUT',
         url,
         headers: bearer(user.token),
-        payload: { voiceId: 'piper:nobody' },
+        payload: { voiceId: 'piper:nobody', expectedStage: 'in_review' },
       });
       expect(unknown.statusCode).toBe(400);
 
@@ -283,7 +287,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'PUT',
         url,
         headers: bearer(user.token),
-        payload: { voiceId: 'piper:ro-alina' },
+        payload: { voiceId: 'piper:ro-alina', expectedStage: 'in_review' },
       });
       expect(down.statusCode).toBe(503);
 
@@ -321,6 +325,45 @@ describe.skipIf(database === null)('scripts routes', () => {
     }
   });
 
+  it('answers 409 to a command that acted on an old stage, and 400 without one', async () => {
+    const test = await createTestApp(db());
+
+    try {
+      const user = await createTestUser(test.app, db());
+      const seeded = await seedParsedScript(db(), { workspaceId: user.workspaceId });
+      const lineUrl = `/scripts/${seeded.scriptId}/lines/${seeded.dialogueLineId}`;
+
+      // The script is `in_review`; this client still thinks it is `ready`.
+      const stale = await test.app.inject({
+        method: 'PATCH',
+        url: lineUrl,
+        headers: bearer(user.token),
+        payload: { text: 'Altceva.', expectedStage: 'ready' },
+      });
+      expect(stale.statusCode).toBe(409);
+
+      const staleDelete = await test.app.inject({
+        method: 'DELETE',
+        url: `/scripts/${seeded.scriptId}?expectedStage=ready`,
+        headers: bearer(user.token),
+      });
+      expect(staleDelete.statusCode).toBe(409);
+
+      const missing = await test.app.inject({
+        method: 'PATCH',
+        url: lineUrl,
+        headers: bearer(user.token),
+        payload: { text: 'Altceva.' },
+      });
+      expect(missing.statusCode).toBe(400);
+
+      const remaining = await db().select().from(scripts).where(eq(scripts.id, seeded.scriptId));
+      expect(remaining).toHaveLength(1);
+    } finally {
+      await test.close();
+    }
+  });
+
   it('deletes a script and everything parsed from it', async () => {
     const test = await createTestApp(db());
 
@@ -330,7 +373,7 @@ describe.skipIf(database === null)('scripts routes', () => {
 
       const deleted = await test.app.inject({
         method: 'DELETE',
-        url: `/scripts/${seeded.scriptId}`,
+        url: `/scripts/${seeded.scriptId}?expectedStage=in_review`,
         headers: bearer(user.token),
       });
       expect(deleted.statusCode).toBe(204);
@@ -503,6 +546,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'POST',
         url: `/scripts/${script.id}/reparse`,
         headers: bearer(user.token),
+        payload: { expectedStage: 'extracting' },
       });
 
       expect(response.statusCode).toBe(202);
@@ -533,6 +577,7 @@ describe.skipIf(database === null)('scripts routes', () => {
         method: 'POST',
         url: `/scripts/${seeded.scriptId}/reparse`,
         headers: bearer(user.token),
+        payload: { expectedStage: 'in_review' },
       });
 
       expect(response.statusCode).toBe(400);

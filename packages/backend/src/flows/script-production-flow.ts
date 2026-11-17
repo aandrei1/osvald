@@ -133,7 +133,8 @@ function stale(run: RunRef): StaleReaction {
  * method follows the same steps:
  *
  *   1. authorize the actor;
- *   2. check the transition against `SCRIPT_TRANSITIONS`;
+ *   2. for a command that changes a script, check that the client saw the current stage
+ *      (`expectedStage`, else 409), then the transition against `SCRIPT_TRANSITIONS`;
  *   3. do the work through the ports;
  *   4. change the stage with `UPDATE … WHERE stage = <expected> AND run_id = <expected>`.
  *
@@ -204,8 +205,13 @@ export class ScriptProductionFlow {
    * The current lines stay until the new extraction completes. Text the editor
    * corrected by hand is lost then, which `previewReparse` warns about.
    */
-  async reparse(actor: Actor, scriptId: string): Promise<StageChanged<'extracting'>> {
+  async reparse(
+    actor: Actor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<StageChanged<'extracting'>> {
     const row = await this.authorize(actor, scriptId, 'script:reparse');
+    this.assertSeen(row, expectedStage);
     this.assertCanRun('reparse', row);
 
     if (row.sourceFilePath === null) {
@@ -227,11 +233,23 @@ export class ScriptProductionFlow {
   }
 
   /** Removes the script and everything parsed from it; a running job's reaction then goes stale. */
-  async delete(actor: Actor, scriptId: string): Promise<void> {
+  async delete(actor: Actor, scriptId: string, expectedStage: ScriptStage): Promise<void> {
     const row = await this.authorize(actor, scriptId, 'script:delete');
+    this.assertSeen(row, expectedStage);
     this.assertCanRun('delete', row);
 
-    await this.db.delete(scripts).where(eq(scripts.id, row.id));
+    // Conditional like every other command: a stage change between the read and
+    // the delete (a reaction, another device) is a 409, not a silent delete.
+    const deleted = await this.db
+      .delete(scripts)
+      .where(
+        and(eq(scripts.id, row.id), eq(scripts.stage, row.stage), eq(scripts.runId, row.runId)),
+      )
+      .returning({ id: scripts.id });
+
+    if (deleted.length === 0) {
+      throw new StageConflictError(row.id);
+    }
 
     if (row.sourceFilePath !== null) {
       await this.sourceFiles.remove(row.sourceFilePath);
@@ -247,11 +265,12 @@ export class ScriptProductionFlow {
     scriptId: string,
     characterId: string,
     gender: Gender,
+    expectedStage: ScriptStage,
   ): Promise<CharacterUpdated> {
     const row = await this.authorize(actor, scriptId, 'script:edit');
 
     const character = await this.db.transaction(async (tx) => {
-      await this.lockForReview(tx, row.id);
+      await this.lockForReview(tx, row.id, expectedStage);
       return setCharacterGender(tx, row.id, characterId, gender);
     });
 
@@ -268,11 +287,12 @@ export class ScriptProductionFlow {
     scriptId: string,
     lineId: string,
     text: string,
+    expectedStage: ScriptStage,
   ): Promise<LineRevised> {
     const row = await this.authorize(actor, scriptId, 'script:edit');
 
     const line = await this.db.transaction(async (tx) => {
-      await this.lockForReview(tx, row.id);
+      await this.lockForReview(tx, row.id, expectedStage);
       return reviseLineText(tx, row.id, lineId, text);
     });
 
@@ -289,6 +309,7 @@ export class ScriptProductionFlow {
     scriptId: string,
     characterId: string,
     voiceId: string | null,
+    expectedStage: ScriptStage,
   ): Promise<CharacterUpdated> {
     const row = await this.authorize(actor, scriptId, 'script:edit');
 
@@ -297,7 +318,7 @@ export class ScriptProductionFlow {
     }
 
     const character = await this.db.transaction(async (tx) => {
-      await this.lockForReview(tx, row.id);
+      await this.lockForReview(tx, row.id, expectedStage);
 
       const cast = await setCharacterVoice(tx, row.id, characterId, voiceId);
       if (cast.changed) {
@@ -435,7 +456,11 @@ export class ScriptProductionFlow {
    * reviewed. The lock makes a revision and a submit take turns, so a line
    * cannot change under a synthesis that has just started.
    */
-  private async lockForReview(tx: Executor, scriptId: string): Promise<void> {
+  private async lockForReview(
+    tx: Executor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<void> {
     const [current] = await tx
       .select({ stage: scripts.stage })
       .from(scripts)
@@ -446,10 +471,21 @@ export class ScriptProductionFlow {
       throw new NotFoundError('Script', scriptId);
     }
 
+    if (current.stage !== expectedStage) {
+      throw new StageConflictError(scriptId);
+    }
+
     if (!isReviewStage(current.stage)) {
       throw new ConflictError(
         `Text, genders and voices cannot be changed while the script is ${current.stage}`,
       );
+    }
+  }
+
+  /** The client acted on a stage it saw; if the script has moved on, it must reload first. */
+  private assertSeen(row: ScriptRow, expectedStage: ScriptStage): void {
+    if (row.stage !== expectedStage) {
+      throw new StageConflictError(row.id);
     }
   }
 
