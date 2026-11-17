@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -22,6 +22,19 @@ def _env_list(name: str, default: list[str]) -> list[str]:
     if raw is None or raw.strip() == "":
         return default
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+@dataclass(frozen=True)
+class AzureSettings:
+    """Azure AI Speech account and limits. Optional: no key, no provider."""
+
+    #: Never logged or printed, hence `repr=False`.
+    key: str = field(repr=False)
+    region: str
+    #: Voices exposed to the app, by Azure short name (`ro-RO-AlinaNeural`).
+    voices: list[str]
+    #: Local ceiling on requests per minute, kept under the free tier's 20.
+    max_requests_per_minute: int
 
 
 @dataclass(frozen=True)
@@ -48,10 +61,17 @@ class Settings:
     max_concurrency: int
     log_level: str
     version: str
+    azure: AzureSettings
 
 
 def load_settings() -> Settings:
     return Settings(
+        azure=AzureSettings(
+            key=os.getenv("AZURE_SPEECH_KEY", "").strip(),
+            region=os.getenv("AZURE_SPEECH_REGION", "").strip(),
+            voices=_env_list("TTS_AZURE_VOICES", ["ro-RO-AlinaNeural"]),
+            max_requests_per_minute=_env_int("TTS_AZURE_MAX_REQUESTS_PER_MINUTE", 18),
+        ),
         providers=_env_list("TTS_PROVIDERS", ["piper", "mms"]),
         data_dir=Path(os.getenv("TTS_DATA_DIR", "/data")),
         allow_download=os.getenv("TTS_ALLOW_DOWNLOAD", "true").lower() == "true",

@@ -54,21 +54,51 @@ in `base.py`, register it in `registry.py::_build`, and add its name to
 voice ids are `<provider>:<voice>` and the rest of the system only ever sees
 that string.
 
-The obvious next ones are Azure (`ro-RO-AlinaNeural` is the female Romanian
-voice this catalogue is missing) and ElevenLabs. Both are HTTP clients needing
-an API key, and both must stay optional: the offline engines are what let the
-app work with no account and no network.
+A paid provider must stay optional: the offline engines are what let the app
+work with no account and no network. ElevenLabs would be the next one.
+
+## Azure
+
+`azure` is the female Romanian voice this catalogue was missing
+(`azure:ro-RO-AlinaNeural`). It is metered and optional:
+
+- **Off by default.** Add `azure` to `TTS_PROVIDERS` and set `AZURE_SPEECH_KEY`
+  and `AZURE_SPEECH_REGION`. Without a key it reports itself unavailable and
+  the service runs on the offline engines alone.
+- **Only the voices in `TTS_AZURE_VOICES` are exposed**, checked against
+  Azure's own voice list (fetched in the background, so startup never waits on
+  the network). Until that list loads, `/voices` has no Azure entry.
+- **Billing is visible.** Azure charges per character of the request: letters,
+  digits, spaces, punctuation and all markup except `<speak>` and `<voice>`,
+  counted after XML escaping (`&` costs five as `&amp;`). Each response
+  carries `x-tts-billed-characters`; a cache hit reports `0`.
+- **Text is cleaned before sending:** cedilla `ş ţ` becomes the comma-below
+  `ș ț`, and characters XML cannot carry are dropped.
+- **Errors:** a rejected key or region (401/403) is `503` and is not retried;
+  throttling (429) waits as long as `Retry-After` says (backoff otherwise) and
+  retries, then answers `429` with that `Retry-After`; Azure 5xx and network
+  errors retry, then answer `502`; any other 4xx answers `502` at once.
+- **Rate limit:** the free tier allows 20 requests per 60 seconds, so a local
+  limiter holds the service at `TTS_AZURE_MAX_REQUESTS_PER_MINUTE` (18).
+
+Audio is requested as raw 24 kHz 16-bit PCM and wrapped in a WAV like every
+other provider's output. The key goes only in a request header and is never
+logged.
 
 ## Configuration
 
-| Variable              | Default     | Meaning                                |
-| --------------------- | ----------- | -------------------------------------- |
-| `TTS_PROVIDERS`       | `piper,mms` | Engines to load, in preference order   |
-| `TTS_DATA_DIR`        | `/data`     | Models and the rendered-line cache     |
-| `TTS_ALLOW_DOWNLOAD`  | `true`      | Fetch missing models on first use      |
-| `TTS_MAX_TEXT_LENGTH` | `2000`      | Longest line accepted                  |
-| `TTS_CACHE_MAX_BYTES` | `536870912` | Cache cap; least recently used evicted |
-| `TTS_MAX_CONCURRENCY` | `2`         | Parallel synthesis jobs                |
+| Variable                            | Default              | Meaning                                |
+| ----------------------------------- | -------------------- | -------------------------------------- |
+| `TTS_PROVIDERS`                     | `piper,mms`          | Engines to load, in preference order   |
+| `TTS_DATA_DIR`                      | `/data`              | Models and the rendered-line cache     |
+| `TTS_ALLOW_DOWNLOAD`                | `true`               | Fetch missing models on first use      |
+| `TTS_MAX_TEXT_LENGTH`               | `2000`               | Longest line accepted                  |
+| `TTS_CACHE_MAX_BYTES`               | `536870912`          | Cache cap; least recently used evicted |
+| `TTS_MAX_CONCURRENCY`               | `2`                  | Parallel synthesis jobs                |
+| `AZURE_SPEECH_KEY`                  | none                 | Azure Speech key; unset disables Azure |
+| `AZURE_SPEECH_REGION`               | none                 | e.g. `swedencentral`                   |
+| `TTS_AZURE_VOICES`                  | `ro-RO-AlinaNeural`  | Azure voices to expose, comma-separated |
+| `TTS_AZURE_MAX_REQUESTS_PER_MINUTE` | `18`                 | Local limiter, under Azure's free 20   |
 
 ## Running
 
@@ -97,8 +127,9 @@ has no espeak dependency — works everywhere.
 pnpm test:python:tts        # from the repo root
 ```
 
-`tests/` covers the WAV encoder, the LRU audio cache and provider/voice routing
-(with a fake provider, so no model is loaded). It runs inside the built image:
+`tests/` covers the WAV encoder, the LRU audio cache, provider/voice routing
+(with a fake provider, so no model is loaded) and the Azure provider (a fake
+transport, so no network and no key). It runs inside the built image:
 
 ```bash
 docker compose run --rm --no-deps -v "$PWD:/repo" -w /repo/packages/tts-service \

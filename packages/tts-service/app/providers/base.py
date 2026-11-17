@@ -43,6 +43,9 @@ class Audio:
 
     samples: np.ndarray  # float32 in [-1, 1]
     sample_rate: int
+    #: Characters a metered provider billed for this result. Offline engines
+    #: leave it at 0; the backend's usage ledger reads it from the response.
+    billed_characters: int = 0
 
 
 @runtime_checkable
@@ -68,4 +71,21 @@ class UnknownVoiceError(ValueError):
 
 
 class ProviderUnavailableError(RuntimeError):
-    """Raised when the engine exists but could not be loaded."""
+    """Raised when the engine exists but could not be loaded or used.
+
+    For a remote provider this includes a rejected API key: retrying cannot
+    help, and the caller should fall back to another engine.
+    """
+
+
+class ProviderBusyError(RuntimeError):
+    """A remote provider is throttling us and retrying did not clear it."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        #: Seconds the provider asked us to wait, when it said.
+        self.retry_after = retry_after
+
+
+class ProviderFailedError(RuntimeError):
+    """A remote provider failed or refused the request, after any retries."""
