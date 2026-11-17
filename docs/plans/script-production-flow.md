@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1 și 4.2 făcute**, urmează **4.3**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1, 4.2 și 4.3 făcute**, urmează **4.4**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -317,6 +317,13 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - comenzile care schimbă scriptul (`reparse`, `delete`, `reviseLine`, `confirmGender`, `castVoice`) primesc etapa văzută de client și răspund cu 409 dacă nu se mai potrivește;
 - schema cererii în `shared`, iar frontend-ul trimite etapa din store și, la 409, reîncarcă scriptul cu un mesaj clar;
 - teste: comandă cu etapa veche, două dispozitive.
+
+**Făcut 2026-11-17.** Detalii:
+
+- **`expectedStage` e obligatoriu** (400 dacă lipsește). Schema e `expectedStageSchema` în `shared/src/script-stage.ts`; bodyurile `updateCharacterBodySchema`, `castVoiceBodySchema` și `reviseLineBodySchema` o extind. `POST /reparse` primește un body cu ea, iar `DELETE /scripts/:id` o primește ca query (`?expectedStage=`), fiindcă DELETE nu are body.
+- **Ordinea:** `authorize` întâi, apoi verificarea etapei, deci un membru fără drept primește 403 și nu află etapa. Comenzile de review compară etapa pe rândul blocat (`lockForReview`), iar `reparse` și `delete` pe rândul citit, plus condiția din `UPDATE`/`DELETE … WHERE stage AND run_id`. `delete` e acum condiționat ca `reparse`: o schimbare de etapă între citire și ștergere dă 409, nu o ștergere tăcută.
+- **Frontend:** `scriptStore.command()` trimite etapa din store (`currentScript`, altfel din listă). La 409 reîncarcă scriptul, reia urmărirea dacă e în lucru și arată „This script changed in the meantime and was reloaded. Check it and try again.”. Acțiunea nu se aplică singură după reîncărcare.
+- **Teste:** comenzile cu etapa veche nu scriu nimic, scenariul „două dispozitive” (A face reparse, B confirmă ștergerea pe ecranul vechi) și 409/400 prin HTTP; în frontend, reîncărcarea după 409 și retrimiterea cu etapa nouă.
 
 #### 4.4 Porturile din backend
 
