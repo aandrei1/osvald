@@ -1,12 +1,14 @@
-import { and, desc, eq, inArray, isNotNull, type SQL } from 'drizzle-orm';
-import type {
-  Character,
-  Gender,
-  Line,
-  SceneWithLines,
-  Script,
-  ScriptDetail,
-  ScriptListResponse,
+import { and, count, desc, eq, inArray, isNotNull, like, ne, sql, type SQL } from 'drizzle-orm';
+import {
+  isMeteredVoice,
+  METERED_VOICE_PREFIX,
+  type Character,
+  type Gender,
+  type Line,
+  type SceneWithLines,
+  type Script,
+  type ScriptDetail,
+  type ScriptListResponse,
 } from '@osvald/shared';
 
 import type { ParsedScript } from '../parsing/script-parser.js';
@@ -396,32 +398,75 @@ export async function setCharacterVoice(
 }
 
 /**
- * Marks the role's generated audio stale: a different voice means the lines
- * must be synthesised again.
+ * Brings the role's lines in line with a newly cast voice.
  *
- * TODO: [Etapa 4] A switch to an offline voice should reset the lines to `none`
- * instead, since no Azure audio is wanted for them any more.
+ * Another Azure voice means audio made with the old one must be generated
+ * again (`up_to_date` → `stale`). A switch to an offline voice, or to none,
+ * means no Azure audio is wanted for these lines any more, so they go back to
+ * `none`; their characters stay counted in `synthesizedCharacters`.
  */
-export async function markCharacterAudioStale(
+export async function resetCharacterAudio(
   executor: Executor,
   scriptId: string,
   characterId: string,
+  voiceId: string | null,
 ): Promise<void> {
   const sceneIds = executor
     .select({ id: scenes.id })
     .from(scenes)
     .where(eq(scenes.scriptId, scriptId));
 
+  const stillMetered = voiceId !== null && isMeteredVoice(voiceId);
+
   await executor
     .update(lines)
-    .set({ audioState: 'stale', updatedAt: new Date() })
+    .set({ audioState: stillMetered ? 'stale' : 'none', updatedAt: new Date() })
     .where(
       and(
         eq(lines.characterId, characterId),
-        eq(lines.audioState, 'up_to_date'),
+        stillMetered ? eq(lines.audioState, 'up_to_date') : ne(lines.audioState, 'none'),
         inArray(lines.sceneId, sceneIds),
       ),
     );
+}
+
+/** What a synthesis run would generate: Azure-voiced lines whose audio is missing or stale. */
+export async function countPendingSynthesis(
+  executor: Executor,
+  scriptId: string,
+): Promise<{ lineCount: number; characterCount: number }> {
+  const [row] = await executor
+    .select({
+      lineCount: count(),
+      characterCount: sql<number>`coalesce(sum(char_length(${lines.text})), 0)::int`,
+    })
+    .from(lines)
+    .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+    .innerJoin(characters, eq(lines.characterId, characters.id))
+    .where(
+      and(
+        eq(scenes.scriptId, scriptId),
+        eq(lines.type, 'dialogue'),
+        ne(lines.audioState, 'up_to_date'),
+        like(characters.voiceId, `${METERED_VOICE_PREFIX}%`),
+      ),
+    );
+
+  return { lineCount: row?.lineCount ?? 0, characterCount: row?.characterCount ?? 0 };
+}
+
+/** Azure characters billed so far for the script's audio, including audio since made stale. */
+export async function sumSynthesizedCharacters(
+  executor: Executor,
+  scriptId: string,
+): Promise<number> {
+  const [row] = await executor
+    .select({ total: sql<number>`coalesce(sum(${lines.synthesizedCharacters}), 0)::int` })
+    .from(lines)
+    .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+    .where(eq(scenes.scriptId, scriptId));
+
+  return row?.total ?? 0;
 }
 
 /**

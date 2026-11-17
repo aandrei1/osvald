@@ -34,6 +34,8 @@ export const lines = pgTable(
     originalText: text('original_text'),
     /** Whether the stored Azure audio matches `text` and the character's voice. */
     audioState: audioStateEnum('audio_state').notNull().default('none'),
+    /** Azure characters billed so far for this line's audio, across regenerations. */
+    synthesizedCharacters: integer('synthesized_characters').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

@@ -10,6 +10,8 @@ import type {
   ExtractionQueue,
   RunRef,
 } from '../../src/ports/extraction-queue.js';
+import { SpeechError, type PreviewSpeech, type SpeechPort } from '../../src/ports/speech.js';
+import type { SynthesisEnqueueOutcome, SynthesisQueue } from '../../src/ports/synthesis-queue.js';
 import type { VoiceCatalog } from '../../src/ports/voice-catalog.js';
 import type { QueueRegistry } from '../../src/queue/queues.js';
 
@@ -160,7 +162,13 @@ export function invitationTokenFrom(message: EmailMessage | undefined): string {
 }
 
 /** The voices of the stand-in speech service. */
-export const FAKE_VOICES = ['piper:ro-alina', 'piper:ro-emil', 'mms:ro'] as const;
+export const FAKE_VOICES = [
+  'piper:ro-alina',
+  'piper:ro-emil',
+  'mms:ro',
+  'azure:ro-RO-AlinaNeural',
+  'azure:ro-RO-EmilNeural',
+] as const;
 
 /** A fixed voice list; `failNext()` simulates the speech service being down. */
 export interface FakeVoiceCatalog extends VoiceCatalog {
@@ -180,6 +188,82 @@ export function createFakeVoiceCatalog(): FakeVoiceCatalog {
     },
     failNext(): void {
       failing = true;
+    },
+  };
+}
+
+/** Records previews and fails on demand; Azure bills the text plus the escaped characters. */
+export interface FakeSpeech extends SpeechPort {
+  previews: { text: string; voiceId: string }[];
+  /** Characters the next preview is billed, instead of the text's length. */
+  billNext(characters: number): void;
+  failNext(kind: 'busy' | 'unavailable' | 'failed'): void;
+}
+
+export function createFakeSpeech(): FakeSpeech {
+  const previews: { text: string; voiceId: string }[] = [];
+  let billed: number | null = null;
+  let failure: 'busy' | 'unavailable' | 'failed' | null = null;
+
+  return {
+    previews,
+    billNext(characters) {
+      billed = characters;
+    },
+    failNext(kind) {
+      failure = kind;
+    },
+    async store(text) {
+      return { key: `key-${text.length}`, stored: true, billedCharacters: text.length };
+    },
+    async preview(text, voiceId): Promise<PreviewSpeech> {
+      if (failure !== null) {
+        const kind = failure;
+        failure = null;
+        throw new SpeechError(kind, `speech is ${kind}`);
+      }
+      previews.push({ text, voiceId });
+      const billedCharacters = billed ?? text.length;
+      billed = null;
+      return { audio: Buffer.from('RIFF'), contentType: 'audio/wav', billedCharacters };
+    },
+  };
+}
+
+/** Like `FakeExtractionQueue`, for synthesis runs. */
+export interface FakeSynthesisQueue extends SynthesisQueue {
+  runs: RunRef[];
+  enqueue: Mock<(run: RunRef) => Promise<SynthesisEnqueueOutcome>>;
+  failRun(run: RunRef, reason: string): void;
+  lose(): void;
+}
+
+export function createFakeSynthesisQueue(): FakeSynthesisQueue {
+  const runs: RunRef[] = [];
+  const queued = new Set<string>();
+  const failures = new Map<string, string>();
+  const key = (run: RunRef): string => `${run.scriptId}_${run.runId}`;
+
+  const enqueue = vi.fn(async (run: RunRef): Promise<SynthesisEnqueueOutcome> => {
+    if (queued.has(key(run))) {
+      return 'already_queued';
+    }
+    queued.add(key(run));
+    runs.push(run);
+    return 'added';
+  });
+
+  return {
+    runs,
+    enqueue,
+    async failureOf(run) {
+      return failures.get(key(run)) ?? null;
+    },
+    failRun(run, reason) {
+      failures.set(key(run), reason);
+    },
+    lose() {
+      queued.clear();
     },
   };
 }

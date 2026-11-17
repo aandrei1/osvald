@@ -1,0 +1,1 @@
+ALTER TABLE "lines" ADD COLUMN "synthesized_characters" integer DEFAULT 0 NOT NULL;

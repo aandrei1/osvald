@@ -2,6 +2,8 @@ import type { ScriptStage } from '@osvald/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createPostgresUsageLedger } from '../../src/adapters/postgres-usage-ledger.js';
+import { globalSpeechAccountResolver } from '../../src/adapters/global-speech-account-resolver.js';
 import type { Database } from '../../src/db/client.js';
 import { characters } from '../../src/db/schema/characters.js';
 import { lines } from '../../src/db/schema/lines.js';
@@ -10,6 +12,7 @@ import { scripts } from '../../src/db/schema/scripts.js';
 import { workspaceMembers } from '../../src/db/schema/workspaces.js';
 import {
   ScriptProductionFlow,
+  BudgetExhaustedError,
   StageConflictError,
   type Actor,
   type ExtractionResult,
@@ -22,11 +25,14 @@ import {
   NotFoundError,
 } from '../../src/lib/errors.js';
 import type { Logger } from '../../src/lib/logger.js';
+import { SpeechError } from '../../src/ports/speech.js';
 import { parseScriptText } from '../../src/parsing/script-parser.js';
 import { TtsServiceError } from '../../src/services/tts.client.js';
 import {
   createFakeClock,
   createFakeExtractionQueue,
+  createFakeSpeech,
+  createFakeSynthesisQueue,
   createFakeVoiceCatalog,
 } from '../helpers/fakes.js';
 import { addMember, insertUserWithWorkspace, tryCreateTestDatabase } from '../helpers/database.js';
@@ -79,22 +85,31 @@ function extractionOf(text: string): ExtractionResult {
 
 const GRACE_MS = 60_000;
 
-function createFlow() {
+const BUDGET = 1_000;
+
+function createFlow(budget = BUDGET) {
   const extraction = createFakeExtractionQueue();
   const sourceFiles = { remove: vi.fn(async () => undefined) };
   const voices = createFakeVoiceCatalog();
   const clock = createFakeClock();
+  const speech = createFakeSpeech();
+  const synthesis = createFakeSynthesisQueue();
+  const usage = createPostgresUsageLedger({ db: db(), clock, monthlyBudget: budget });
 
   const flow = new ScriptProductionFlow({
     db: db(),
     extractionQueue: extraction,
     sourceFiles,
     voices,
+    speech,
+    usage,
+    speechAccounts: globalSpeechAccountResolver,
+    synthesisQueue: synthesis,
     clock,
     logger: silentLogger,
   });
 
-  return { flow, extraction, sourceFiles, voices, clock };
+  return { flow, extraction, sourceFiles, voices, clock, speech, synthesis, usage };
 }
 
 /** An editor of their own personal workspace. */
@@ -654,15 +669,28 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
 
       it("turns the role's generated audio stale only when the voice really changes", async () => {
         const { flow, actor, script, characterId, lineId } = await scriptInReview();
-        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina', 'in_review');
+        await flow.castVoice(actor, script.id, characterId, 'azure:ro-RO-AlinaNeural', 'in_review');
         await forceStage(script.id, 'ready');
         await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
 
-        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina', 'ready');
+        await flow.castVoice(actor, script.id, characterId, 'azure:ro-RO-AlinaNeural', 'ready');
         expect((await lineRow(lineId))?.audioState).toBe('up_to_date');
 
-        await flow.castVoice(actor, script.id, characterId, 'piper:ro-emil', 'ready');
+        await flow.castVoice(actor, script.id, characterId, 'azure:ro-RO-EmilNeural', 'ready');
         expect((await lineRow(lineId))?.audioState).toBe('stale');
+      });
+
+      it('sends the role back to no audio when it moves to an offline voice', async () => {
+        const { flow, actor, script, characterId, lineId } = await scriptInReview();
+        await flow.castVoice(actor, script.id, characterId, 'azure:ro-RO-AlinaNeural', 'in_review');
+        await forceStage(script.id, 'ready');
+        await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
+
+        await flow.castVoice(actor, script.id, characterId, 'azure:ro-RO-EmilNeural', 'ready');
+        expect((await lineRow(lineId))?.audioState).toBe('stale');
+
+        await flow.castVoice(actor, script.id, characterId, 'piper:ro-alina', 'ready');
+        expect((await lineRow(lineId))?.audioState).toBe('none');
       });
 
       it('is refused while audio is being generated', async () => {
@@ -905,6 +933,334 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
       const report = await flow.recoverStuckExtractions({ graceMs: GRACE_MS });
 
       expect(report.checked).toBe(0);
+    });
+  });
+  describe('synthesis', () => {
+    const ALINA = 'azure:ro-RO-AlinaNeural';
+
+    /** A script in review whose two roles are cast with Azure (Harpagon) and an offline voice (Élise). */
+    async function castScript(budget = BUDGET) {
+      const created = createFlow(budget);
+      const actor = await createActor();
+      const { script } = await created.flow.startImport(actor, actor.workspaceId, upload());
+      await created.flow.onExtractionCompleted(lastRun(created.extraction), extractionOf(PLAY));
+
+      const roles = await db().select().from(characters).where(eq(characters.scriptId, script.id));
+      const roleId = (name: string): string => {
+        const role = roles.find((candidate) => candidate.name === name);
+        if (role === undefined) {
+          throw new Error(`no role ${name}`);
+        }
+        return role.id;
+      };
+
+      await created.flow.castVoice(actor, script.id, roleId('Harpagon'), ALINA, 'in_review');
+      await created.flow.castVoice(
+        actor,
+        script.id,
+        roleId('Élise'),
+        'piper:ro-alina',
+        'in_review',
+      );
+
+      const rows = await db()
+        .select({ id: lines.id, label: lines.speakerLabel })
+        .from(lines)
+        .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+        .where(eq(scenes.scriptId, script.id));
+      const harpagonLine = rows.find((row) => row.label === 'HARPAGON');
+      if (harpagonLine === undefined) {
+        throw new Error('no Harpagon line');
+      }
+
+      return { ...created, actor, script, lineId: harpagonLine.id, roleId };
+    }
+
+    /** The run of the script's current synthesis. */
+    async function currentRun(scriptId: string): Promise<RunRef> {
+      const row = await scriptRow(scriptId);
+      return { scriptId, runId: row?.runId ?? '' };
+    }
+
+    describe('estimateSynthesis', () => {
+      it('counts only the Azure-voiced lines without up-to-date audio', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+
+        // "Nimic, tată." is 12 characters.
+        expect(await flow.estimateSynthesis(actor, script.id)).toEqual({
+          lineCount: 1,
+          characterCount: 12,
+          remainingCharacters: BUDGET,
+          percentOfRemaining: 2,
+          fitsBudget: true,
+        });
+
+        await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
+        expect((await flow.estimateSynthesis(actor, script.id)).lineCount).toBe(0);
+
+        await db().update(lines).set({ audioState: 'stale' }).where(eq(lines.id, lineId));
+        expect((await flow.estimateSynthesis(actor, script.id)).characterCount).toBe(12);
+      });
+
+      it('says when the budget does not cover the run', async () => {
+        const { flow, actor, script } = await castScript(5);
+        const estimate = await flow.estimateSynthesis(actor, script.id);
+
+        expect(estimate.fitsBudget).toBe(false);
+        expect(estimate.percentOfRemaining).toBe(240);
+      });
+
+      it('is for the editor only', async () => {
+        const { flow, actor, script } = await castScript();
+        const member = await createMemberOf(actor);
+
+        await expect(flow.estimateSynthesis(member, script.id)).rejects.toBeInstanceOf(
+          ForbiddenError,
+        );
+      });
+    });
+
+    describe('previewVoice', () => {
+      it('counts what Azure billed against the budget', async () => {
+        const { flow, actor, script, speech, usage } = await castScript();
+        speech.billNext(29);
+
+        await flow.previewVoice(actor, script.id, 'Bună ziua & Ţara noastră.', ALINA);
+
+        expect((await usage.status('global')).used).toBe(29);
+      });
+
+      it('refuses without calling Azure when the budget is gone', async () => {
+        const { flow, actor, script, speech } = await castScript(5);
+
+        await expect(
+          flow.previewVoice(actor, script.id, 'Prea lung.', ALINA),
+        ).rejects.toBeInstanceOf(BudgetExhaustedError);
+        expect(speech.previews).toHaveLength(0);
+      });
+
+      it('gives the characters back when the speech fails', async () => {
+        const { flow, actor, script, speech, usage } = await castScript();
+        speech.failNext('busy');
+
+        await expect(flow.previewVoice(actor, script.id, 'Salut.', ALINA)).rejects.toBeInstanceOf(
+          SpeechError,
+        );
+        expect((await usage.status('global')).used).toBe(0);
+      });
+
+      it('leaves offline and unknown voices to other routes', async () => {
+        const { flow, actor, script } = await castScript();
+
+        await expect(
+          flow.previewVoice(actor, script.id, 'Salut.', 'piper:ro-alina'),
+        ).rejects.toBeInstanceOf(BadRequestError);
+        await expect(
+          flow.previewVoice(actor, script.id, 'Salut.', 'azure:nobody'),
+        ).rejects.toBeInstanceOf(BadRequestError);
+      });
+    });
+
+    describe('submitForSynthesis', () => {
+      it('moves to synthesizing under a new run and queues it', async () => {
+        const { flow, actor, script, synthesis } = await castScript();
+        const before = await scriptRow(script.id);
+
+        const changed = await flow.submitForSynthesis(actor, script.id, 'in_review');
+
+        expect(changed.script.stage).toBe('synthesizing');
+        const after = await scriptRow(script.id);
+        expect(after?.runId).not.toBe(before?.runId);
+        expect(synthesis.runs).toEqual([{ scriptId: script.id, runId: after?.runId }]);
+      });
+
+      it('refuses when no line needs audio', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await db().update(lines).set({ audioState: 'up_to_date' }).where(eq(lines.id, lineId));
+
+        await expect(flow.submitForSynthesis(actor, script.id, 'in_review')).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        expect((await scriptRow(script.id))?.stage).toBe('in_review');
+      });
+
+      it('is possible again from ready only once a line went stale', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const run = await currentRun(script.id);
+        await flow.onSynthesisProgress(run, lineId, 12);
+        await flow.onSynthesisCompleted(run);
+
+        await expect(flow.submitForSynthesis(actor, script.id, 'ready')).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+      });
+
+      it('keeps the script when the queue is down, for recovery to pick up', async () => {
+        const { flow, actor, script, synthesis, clock } = await castScript();
+        synthesis.enqueue.mockRejectedValueOnce(new Error('Redis unreachable'));
+
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        expect(synthesis.runs).toHaveLength(0);
+
+        clock.advance(GRACE_MS + 1);
+        const report = await flow.recoverStuckSynthesis({ graceMs: GRACE_MS });
+
+        expect(report).toEqual({ checked: 1, requeued: 1, failed: 0 });
+      });
+
+      it('answers 409 to a client that saw another stage, and to members with 403', async () => {
+        const { flow, actor, script } = await castScript();
+        const member = await createMemberOf(actor);
+
+        await expect(flow.submitForSynthesis(actor, script.id, 'ready')).rejects.toBeInstanceOf(
+          StageConflictError,
+        );
+        await expect(
+          flow.submitForSynthesis(member, script.id, 'in_review'),
+        ).rejects.toBeInstanceOf(ForbiddenError);
+      });
+
+      it('lets only one of two simultaneous submits through', async () => {
+        const { flow, actor, script, synthesis } = await castScript();
+
+        const results = await withRowLocked(script.id, 2, () => [
+          flow.submitForSynthesis(actor, script.id, 'in_review'),
+          flow.submitForSynthesis(actor, script.id, 'in_review'),
+        ]);
+
+        expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+        expect(synthesis.runs).toHaveLength(1);
+      });
+
+      it('makes a revision and a submit take turns', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+
+        const results = await withRowLocked<unknown>(script.id, 2, () => [
+          flow.submitForSynthesis(actor, script.id, 'in_review'),
+          flow.reviseLine(actor, script.id, lineId, 'Altfel.', 'in_review'),
+        ]);
+
+        // Whichever got the lock first, the other saw `synthesizing` or a changed script: never both.
+        const stage = (await scriptRow(script.id))?.stage;
+        expect(stage).toBe('synthesizing');
+        const revised = (await db().select().from(lines).where(eq(lines.id, lineId)))[0];
+        const revisionWon = revised?.text === 'Altfel.';
+        expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(
+          revisionWon ? 2 : 1,
+        );
+      });
+    });
+
+    describe('reactions', () => {
+      it('records each finished line with what Azure billed for it', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const run = await currentRun(script.id);
+
+        expect(await flow.isSynthesisRunCurrent(run)).toBe(true);
+        await flow.onSynthesisProgress(run, lineId, 14);
+
+        const [line] = await db().select().from(lines).where(eq(lines.id, lineId));
+        expect(line?.audioState).toBe('up_to_date');
+        expect(line?.synthesizedCharacters).toBe(14);
+        expect((await flow.previewDelete(actor, script.id)).synthesizedCharacterCount).toBe(14);
+      });
+
+      it('moves to ready when the job completes, and ignores it a second time', async () => {
+        const { flow, actor, script } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const run = await currentRun(script.id);
+
+        expect((await flow.onSynthesisCompleted(run)).kind).toBe('stage_changed');
+        expect((await scriptRow(script.id))?.stage).toBe('ready');
+        expect(await flow.onSynthesisCompleted(run)).toEqual({ kind: 'stale', run });
+      });
+
+      it('pauses for the budget and resumes under a new run', async () => {
+        const { flow, actor, script, synthesis } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const first = await currentRun(script.id);
+
+        await flow.onSynthesisPaused(first, 'budget');
+        expect((await scriptRow(script.id))?.stage).toBe('paused_budget');
+
+        const resumed = await flow.resumeSynthesis(actor, script.id, 'paused_budget');
+        expect(resumed.script.stage).toBe('synthesizing');
+        expect((await currentRun(script.id)).runId).not.toBe(first.runId);
+        expect(synthesis.runs).toHaveLength(2);
+      });
+
+      it('goes stale after a stop: no progress, completion or pause lands', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const run = await currentRun(script.id);
+
+        const stopped = await flow.stopSynthesis(actor, script.id, 'synthesizing');
+
+        expect(stopped.script.stage).toBe('in_review');
+        expect(await flow.isSynthesisRunCurrent(run)).toBe(false);
+        expect(await flow.onSynthesisProgress(run, lineId, 12)).toEqual({ kind: 'stale', run });
+        expect(await flow.onSynthesisCompleted(run)).toEqual({ kind: 'stale', run });
+        expect(await flow.onSynthesisPaused(run, 'budget')).toEqual({ kind: 'stale', run });
+        const [line] = await db().select().from(lines).where(eq(lines.id, lineId));
+        expect(line?.audioState).toBe('none');
+      });
+
+      it('stops from a paused budget too, and keeps the finished audio', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        const run = await currentRun(script.id);
+        await flow.onSynthesisProgress(run, lineId, 12);
+        await flow.onSynthesisPaused(run, 'budget');
+
+        await flow.stopSynthesis(actor, script.id, 'paused_budget');
+
+        expect((await scriptRow(script.id))?.stage).toBe('in_review');
+        const [line] = await db().select().from(lines).where(eq(lines.id, lineId));
+        expect(line?.audioState).toBe('up_to_date');
+      });
+
+      it('refuses resume and stop from the wrong stage', async () => {
+        const { flow, actor, script } = await castScript();
+
+        await expect(flow.resumeSynthesis(actor, script.id, 'in_review')).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        await expect(flow.stopSynthesis(actor, script.id, 'in_review')).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+      });
+    });
+
+    describe('recoverStuckSynthesis', () => {
+      it('re-queues a lost run once, and leaves young ones alone', async () => {
+        const { flow, actor, script, synthesis, clock } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        synthesis.lose();
+
+        expect((await flow.recoverStuckSynthesis({ graceMs: GRACE_MS })).checked).toBe(0);
+
+        clock.advance(GRACE_MS + 1);
+        expect(await flow.recoverStuckSynthesis({ graceMs: GRACE_MS })).toEqual({
+          checked: 1,
+          requeued: 1,
+          failed: 0,
+        });
+        expect((await flow.recoverStuckSynthesis({ graceMs: GRACE_MS })).requeued).toBe(0);
+      });
+
+      it('returns a run whose job failed for good to review', async () => {
+        const { flow, actor, script, synthesis, clock } = await castScript();
+        await flow.submitForSynthesis(actor, script.id, 'in_review');
+        synthesis.failRun(await currentRun(script.id), 'Azure is unreachable');
+
+        clock.advance(GRACE_MS + 1);
+        const report = await flow.recoverStuckSynthesis({ graceMs: GRACE_MS });
+
+        expect(report.failed).toBe(1);
+        expect((await scriptRow(script.id))?.stage).toBe('in_review');
+      });
     });
   });
 });

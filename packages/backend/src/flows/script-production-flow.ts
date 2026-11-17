@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   canRunStep,
+  isMeteredVoice,
   isReviewStage,
   type Character,
   type Gender,
@@ -10,9 +11,10 @@ import {
   type Script,
   type ScriptFlowStep,
   type ScriptStage,
+  type SynthesisEstimate,
   type WorkspacePermission,
 } from '@osvald/shared';
-import { and, count, eq, lt } from 'drizzle-orm';
+import { and, count, eq, inArray, lt, sql } from 'drizzle-orm';
 
 import type { Database, Executor } from '../db/client.js';
 import { characters } from '../db/schema/characters.js';
@@ -25,16 +27,22 @@ import type { ParsedScript } from '../parsing/script-parser.js';
 import type { Clock } from '../ports/clock.js';
 import type { ExtractionQueue, RunRef } from '../ports/extraction-queue.js';
 import type { SourceFileStore } from '../ports/source-file-store.js';
+import type { PreviewSpeech, SpeechPort } from '../ports/speech.js';
+import type { SpeechAccountResolver } from '../ports/speech-account.js';
+import type { SynthesisQueue } from '../ports/synthesis-queue.js';
+import type { UsageLedger } from '../ports/usage-ledger.js';
 import type { VoiceCatalog } from '../ports/voice-catalog.js';
 import {
+  countPendingSynthesis,
   countRevisedLines,
   insertScript,
   mapScriptRow,
-  markCharacterAudioStale,
+  resetCharacterAudio,
   reviseLineText,
   saveParseResult,
   setCharacterGender,
   setCharacterVoice,
+  sumSynthesizedCharacters,
 } from '../services/script.service.js';
 import { authorizeScript, authorizeWorkspace, type Actor } from './authorization.js';
 
@@ -98,12 +106,27 @@ export class StageConflictError extends ConflictError {
   }
 }
 
+/** The month's character budget cannot cover what was asked. */
+export class BudgetExhaustedError extends ConflictError {
+  constructor(remaining: number) {
+    super(`This month's speech budget has ${remaining} character(s) left, not enough for that`);
+    this.name = 'BudgetExhaustedError';
+  }
+}
+
 export interface ScriptProductionFlowDeps {
   db: Database;
   extractionQueue: ExtractionQueue;
   sourceFiles: SourceFileStore;
   /** The voices a role may be cast with. */
   voices: VoiceCatalog;
+  /** Azure speech: stored lines and previews. */
+  speech: SpeechPort;
+  /** Counts what speech has spent of the month's budget. */
+  usage: UsageLedger;
+  /** Which account a workspace's speech is billed to. */
+  speechAccounts: SpeechAccountResolver;
+  synthesisQueue: SynthesisQueue;
   clock: Clock;
   logger: Logger;
   /** Run id generator; tests pin it. */
@@ -141,15 +164,16 @@ function stale(run: RunRef): StaleReaction {
  * The stage saved in Postgres is the thread of the flow. A reaction whose run id
  * is no longer the script's is ignored, so an old job cannot overwrite a newer
  * reparse.
- *
- * TODO: [Etapa 4] previewVoice, estimateSynthesis, submitForSynthesis, stopSynthesis, resumeSynthesis
- * and the synthesis reactions.
  */
 export class ScriptProductionFlow {
   private readonly db: Database;
   private readonly extractionQueue: ExtractionQueue;
   private readonly sourceFiles: SourceFileStore;
   private readonly voices: VoiceCatalog;
+  private readonly speech: SpeechPort;
+  private readonly usage: UsageLedger;
+  private readonly speechAccounts: SpeechAccountResolver;
+  private readonly synthesisQueue: SynthesisQueue;
   private readonly clock: Clock;
   private readonly logger: Logger;
   private readonly newRunId: () => string;
@@ -159,6 +183,10 @@ export class ScriptProductionFlow {
     this.extractionQueue = deps.extractionQueue;
     this.sourceFiles = deps.sourceFiles;
     this.voices = deps.voices;
+    this.speech = deps.speech;
+    this.usage = deps.usage;
+    this.speechAccounts = deps.speechAccounts;
+    this.synthesisQueue = deps.synthesisQueue;
     this.clock = deps.clock;
     this.logger = deps.logger;
     this.newRunId = deps.newRunId ?? randomUUID;
@@ -322,13 +350,141 @@ export class ScriptProductionFlow {
 
       const cast = await setCharacterVoice(tx, row.id, characterId, voiceId);
       if (cast.changed) {
-        await markCharacterAudioStale(tx, row.id, characterId);
+        await resetCharacterAudio(tx, row.id, characterId, voiceId);
       }
 
       return cast.character;
     });
 
     return { kind: 'character_updated', character };
+  }
+
+  /** What generating the missing and stale audio would spend, against what is left this month. */
+  async estimateSynthesis(actor: Actor, scriptId: string): Promise<SynthesisEstimate> {
+    const row = await this.authorize(actor, scriptId, 'script:synthesize');
+    const pending = await countPendingSynthesis(this.db, row.id);
+    const { remaining } = await this.usage.status(
+      await this.speechAccounts.accountFor(row.workspaceId),
+    );
+
+    return {
+      lineCount: pending.lineCount,
+      characterCount: pending.characterCount,
+      remainingCharacters: remaining,
+      percentOfRemaining:
+        pending.characterCount === 0
+          ? 0
+          : remaining === 0
+            ? 100
+            : Math.ceil((pending.characterCount / remaining) * 100),
+      fitsBudget: pending.characterCount <= remaining,
+    };
+  }
+
+  /**
+   * Speaks a text with an Azure voice, for listening only. The characters count
+   * against the month's budget like a stored line's do; offline voices need
+   * no command (`/tts/speak` serves them).
+   */
+  async previewVoice(
+    actor: Actor,
+    scriptId: string,
+    text: string,
+    voiceId: string,
+  ): Promise<PreviewSpeech> {
+    const row = await this.authorize(actor, scriptId, 'script:synthesize');
+
+    if (!isMeteredVoice(voiceId)) {
+      throw new BadRequestError(
+        `"${voiceId}" is not an Azure voice; offline voices use /tts/speak`,
+      );
+    }
+    if (!(await this.voices.has(voiceId))) {
+      throw new BadRequestError(`"${voiceId}" is not a voice the speech service offers`);
+    }
+
+    const accountId = await this.speechAccounts.accountFor(row.workspaceId);
+    const reserved = await this.usage.reserve(accountId, text.length);
+
+    if (!reserved.granted) {
+      throw new BudgetExhaustedError(reserved.remaining);
+    }
+
+    try {
+      const preview = await this.speech.preview(text, voiceId);
+      await this.usage.settle(reserved.reservation, preview.billedCharacters);
+      return preview;
+    } catch (error) {
+      await this.usage.release(reserved.reservation);
+      throw error;
+    }
+  }
+
+  /**
+   * Starts generating the audio of every Azure-voiced line that has none or
+   * has a stale one, in the background. Allowed from `in_review`, and from
+   * `ready` when something changed.
+   *
+   * The script row is locked first, so a revision and a submit take turns: the
+   * run starts on the lines as they are at that moment.
+   */
+  async submitForSynthesis(
+    actor: Actor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<StageChanged<'synthesizing'>> {
+    const row = await this.authorize(actor, scriptId, 'script:synthesize');
+
+    const updated = await this.db.transaction(async (tx) => {
+      const locked = await this.lockScript(tx, row.id, expectedStage);
+      this.assertCanRun('submitForSynthesis', locked);
+
+      const pending = await countPendingSynthesis(tx, row.id);
+      if (pending.lineCount === 0) {
+        throw new ConflictError('No line with an Azure voice needs audio');
+      }
+
+      return this.changeStage(tx, locked, 'synthesizing', { runId: this.newRunId() });
+    });
+
+    await this.enqueueSynthesis(updated);
+    return stageChanged(updated, 'synthesizing');
+  }
+
+  /**
+   * Stops a running or paused synthesis and returns to review. Audio already
+   * generated stays. The run id changes, so the job notices at its next check
+   * and its late reactions go stale.
+   */
+  async stopSynthesis(
+    actor: Actor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<StageChanged<'in_review'>> {
+    const row = await this.authorize(actor, scriptId, 'script:synthesize');
+    this.assertSeen(row, expectedStage);
+    this.assertCanRun('stopSynthesis', row);
+
+    const updated = await this.changeStage(this.db, row, 'in_review', { runId: this.newRunId() });
+    return stageChanged(updated, 'in_review');
+  }
+
+  /** Continues a synthesis that paused for the budget (e.g. after the month turned). */
+  async resumeSynthesis(
+    actor: Actor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<StageChanged<'synthesizing'>> {
+    const row = await this.authorize(actor, scriptId, 'script:synthesize');
+    this.assertSeen(row, expectedStage);
+    this.assertCanRun('resumeSynthesis', row);
+
+    const updated = await this.changeStage(this.db, row, 'synthesizing', {
+      runId: this.newRunId(),
+    });
+
+    await this.enqueueSynthesis(updated);
+    return stageChanged(updated, 'synthesizing');
   }
 
   /* ------------------------------------------------------------------------ */
@@ -384,6 +540,94 @@ export class ScriptProductionFlow {
     return row === null ? stale(run) : stageChanged(row, 'failed');
   }
 
+  /** Whether `run` is still the script's synthesis; the job checks it before every call to Azure. */
+  async isSynthesisRunCurrent(run: RunRef): Promise<boolean> {
+    const [row] = await this.db
+      .select({ stage: scripts.stage })
+      .from(scripts)
+      .where(and(eq(scripts.id, run.scriptId), eq(scripts.runId, run.runId)));
+
+    return row !== undefined && row.stage === 'synthesizing';
+  }
+
+  /**
+   * One line's audio is in the store. Marks it `up_to_date` and adds what
+   * Azure billed to the line's running total.
+   */
+  async onSynthesisProgress(
+    run: RunRef,
+    lineId: string,
+    billedCharacters: number,
+  ): Promise<{ kind: 'line_synthesized' } | StaleReaction> {
+    return this.db.transaction(async (tx) => {
+      // The lock makes progress and a stop (or a new run) take turns.
+      const [current] = await tx
+        .select({ stage: scripts.stage })
+        .from(scripts)
+        .where(and(eq(scripts.id, run.scriptId), eq(scripts.runId, run.runId)))
+        .for('update');
+
+      if (current === undefined || current.stage !== 'synthesizing') {
+        return stale(run);
+      }
+
+      const sceneIds = tx
+        .select({ id: scenes.id })
+        .from(scenes)
+        .where(eq(scenes.scriptId, run.scriptId));
+
+      const updated = await tx
+        .update(lines)
+        .set({
+          audioState: 'up_to_date',
+          synthesizedCharacters: sql`${lines.synthesizedCharacters} + ${billedCharacters}`,
+          updatedAt: this.clock.now(),
+        })
+        .where(and(eq(lines.id, lineId), inArray(lines.sceneId, sceneIds)))
+        .returning({ id: lines.id });
+
+      if (updated.length === 0) {
+        throw new NotFoundError('Line', lineId);
+      }
+
+      return { kind: 'line_synthesized' } as const;
+    });
+  }
+
+  /** Every Azure-voiced line has audio. */
+  async onSynthesisCompleted(run: RunRef): Promise<StageChanged<'ready'> | StaleReaction> {
+    const row = await this.tryChangeStage(this.db, run, 'onSynthesisCompleted', 'ready', {});
+    return row === null ? stale(run) : stageChanged(row, 'ready');
+  }
+
+  /** The month's budget cannot cover the next line; the editor resumes later or stops. */
+  async onSynthesisPaused(
+    run: RunRef,
+    _reason: 'budget',
+  ): Promise<StageChanged<'paused_budget'> | StaleReaction> {
+    const row = await this.tryChangeStage(this.db, run, 'onSynthesisPaused', 'paused_budget', {});
+    return row === null ? stale(run) : stageChanged(row, 'paused_budget');
+  }
+
+  /**
+   * The job gave up (Azure unreachable past its retries). Back to review so the
+   * editor can submit again; lines already done stay done.
+   */
+  async onSynthesisFailed(
+    run: RunRef,
+    error: { message: string },
+  ): Promise<StageChanged<'in_review'> | StaleReaction> {
+    const row = await this.tryChangeStage(this.db, run, 'onSynthesisFailed', 'in_review', {});
+
+    if (row === null) {
+      return stale(run);
+    }
+
+    // TODO: [Mesaj de eroare] Show the editor why synthesis stopped; for now it is only logged.
+    this.logger.warn(`synthesis of script ${run.scriptId} failed: ${error.message}`);
+    return stageChanged(row, 'in_review');
+  }
+
   /**
    * Re-queues extractions that have sat in `extracting` longer than
    * `graceMs`. Run by the periodic recovery job.
@@ -392,8 +636,6 @@ export class ScriptProductionFlow {
    * running is left alone. A run whose job failed for good without reaching
    * `onExtractionFailed` (a worker that crashed past BullMQ's stall limit) is
    * failed here instead.
-   *
-   * TODO: [Etapa 4] Recover runs stuck in `synthesizing` the same way.
    */
   async recoverStuckExtractions(options: { graceMs: number }): Promise<RecoveryReport> {
     const cutoff = new Date(this.clock.now().getTime() - options.graceMs);
@@ -435,6 +677,40 @@ export class ScriptProductionFlow {
     return report;
   }
 
+  /**
+   * The same recovery for `synthesizing`: a run whose job is gone is queued
+   * again, and one whose job failed for good goes back to review.
+   */
+  async recoverStuckSynthesis(options: { graceMs: number }): Promise<RecoveryReport> {
+    const cutoff = new Date(this.clock.now().getTime() - options.graceMs);
+    const report: RecoveryReport = { checked: 0, requeued: 0, failed: 0 };
+
+    const stuck = await this.db
+      .select({ id: scripts.id, runId: scripts.runId })
+      .from(scripts)
+      .where(and(eq(scripts.stage, 'synthesizing'), lt(scripts.stageEnteredAt, cutoff)));
+
+    for (const script of stuck) {
+      report.checked += 1;
+      const run: RunRef = { scriptId: script.id, runId: script.runId };
+
+      const failure = await this.synthesisQueue.failureOf(run);
+      if (failure !== null) {
+        const outcome = await this.onSynthesisFailed(run, { message: failure });
+        if (outcome.kind === 'stage_changed') {
+          report.failed += 1;
+        }
+        continue;
+      }
+
+      if ((await this.synthesisQueue.enqueue(run)) === 'added') {
+        report.requeued += 1;
+      }
+    }
+
+    return report;
+  }
+
   /* ------------------------------------------------------------------------ */
   /* Steps shared by every method                                             */
   /* ------------------------------------------------------------------------ */
@@ -452,20 +728,16 @@ export class ScriptProductionFlow {
   }
 
   /**
-   * Locks the script row and checks, on the locked row, that it is still being
-   * reviewed. The lock makes a revision and a submit take turns, so a line
+   * Locks the script row and checks, on the locked row, that the client saw its
+   * current stage. The lock makes a revision and a submit take turns, so a line
    * cannot change under a synthesis that has just started.
    */
-  private async lockForReview(
+  private async lockScript(
     tx: Executor,
     scriptId: string,
     expectedStage: ScriptStage,
-  ): Promise<void> {
-    const [current] = await tx
-      .select({ stage: scripts.stage })
-      .from(scripts)
-      .where(eq(scripts.id, scriptId))
-      .for('update');
+  ): Promise<ScriptRow> {
+    const [current] = await tx.select().from(scripts).where(eq(scripts.id, scriptId)).for('update');
 
     if (current === undefined) {
       throw new NotFoundError('Script', scriptId);
@@ -474,6 +746,17 @@ export class ScriptProductionFlow {
     if (current.stage !== expectedStage) {
       throw new StageConflictError(scriptId);
     }
+
+    return current;
+  }
+
+  /** `lockScript`, and the script must be in a stage where text, genders and voices may change. */
+  private async lockForReview(
+    tx: Executor,
+    scriptId: string,
+    expectedStage: ScriptStage,
+  ): Promise<void> {
+    const current = await this.lockScript(tx, scriptId, expectedStage);
 
     if (!isReviewStage(current.stage)) {
       throw new ConflictError(
@@ -529,7 +812,12 @@ export class ScriptProductionFlow {
   private async tryChangeStage(
     executor: Executor,
     run: RunRef,
-    step: 'onExtractionCompleted' | 'onExtractionFailed',
+    step:
+      | 'onExtractionCompleted'
+      | 'onExtractionFailed'
+      | 'onSynthesisCompleted'
+      | 'onSynthesisPaused'
+      | 'onSynthesisFailed',
     to: ScriptStage,
     changes: { parseError?: string | null; pageCount?: number | null },
   ): Promise<ScriptRow | null> {
@@ -574,25 +862,38 @@ export class ScriptProductionFlow {
     }
   }
 
+  /** Like `enqueueExtraction`: a failure is logged, and the recovery job queues the run again. */
+  private async enqueueSynthesis(row: ScriptRow): Promise<void> {
+    try {
+      await this.synthesisQueue.enqueue({ scriptId: row.id, runId: row.runId });
+    } catch (error) {
+      this.logger.warn(
+        `could not queue the synthesis of script ${row.id}; the recovery job will retry`,
+        error,
+      );
+    }
+  }
+
   private async lossSummary(scriptId: string): Promise<LossSummary> {
-    const [sceneCount, characterCount, editedLineCount, [lineRow]] = await Promise.all([
-      this.db.$count(scenes, eq(scenes.scriptId, scriptId)),
-      this.db.$count(characters, eq(characters.scriptId, scriptId)),
-      countRevisedLines(this.db, scriptId),
-      this.db
-        .select({ value: count() })
-        .from(lines)
-        .innerJoin(scenes, eq(lines.sceneId, scenes.id))
-        .where(eq(scenes.scriptId, scriptId)),
-    ]);
+    const [sceneCount, characterCount, editedLineCount, synthesizedCharacterCount, [lineRow]] =
+      await Promise.all([
+        this.db.$count(scenes, eq(scenes.scriptId, scriptId)),
+        this.db.$count(characters, eq(characters.scriptId, scriptId)),
+        countRevisedLines(this.db, scriptId),
+        sumSynthesizedCharacters(this.db, scriptId),
+        this.db
+          .select({ value: count() })
+          .from(lines)
+          .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+          .where(eq(scenes.scriptId, scriptId)),
+      ]);
 
     return {
       sceneCount,
       lineCount: lineRow?.value ?? 0,
       characterCount,
       editedLineCount,
-      // TODO: [Etapa 4] Sum the Azure characters behind this script's stored audio.
-      synthesizedCharacterCount: 0,
+      synthesizedCharacterCount,
     };
   }
 }

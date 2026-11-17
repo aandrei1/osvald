@@ -1,5 +1,6 @@
 import {
   apiErrorSchema,
+  isMeteredVoice,
   synthesizeSpeechBodySchema,
   ttsVoicesResponseSchema,
 } from '@osvald/shared';
@@ -59,6 +60,16 @@ export const ttsRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
     },
     async (request, reply) => {
       const { text, voiceId } = request.body;
+
+      // Azure voices spend a shared monthly quota; only the script's preview and
+      // the synthesis job count it (see `ScriptProductionFlow.previewVoice`).
+      if (isMeteredVoice(voiceId)) {
+        return reply.code(400).send({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'Azure voices are metered; preview them through the script instead',
+        });
+      }
 
       try {
         const speech = await client.synthesize(text, voiceId);

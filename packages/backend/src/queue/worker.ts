@@ -4,6 +4,10 @@ import { Queue, Worker, type Job } from 'bullmq';
 
 import { createBullmqExtractionQueue } from '../adapters/bullmq-extraction-queue.js';
 import { createLocalSourceFileStore } from '../adapters/local-source-file-store.js';
+import { createPostgresUsageLedger } from '../adapters/postgres-usage-ledger.js';
+import { pendingSynthesisQueue } from '../adapters/pending-synthesis-queue.js';
+import { globalSpeechAccountResolver } from '../adapters/global-speech-account-resolver.js';
+import { createTtsSpeech } from '../adapters/tts-speech.js';
 import { createTtsVoiceCatalog } from '../adapters/tts-voice-catalog.js';
 import { env } from '../config/env.js';
 import { createDatabase } from '../db/client.js';
@@ -51,11 +55,20 @@ export function createScriptParsingWorker(logger: Logger): ScriptParsingWorkerHa
   // The worker is also a producer: recovery puts lost runs back on the queue.
   const queues = createQueueRegistry(logger);
 
+  const ttsClient = createTtsClient();
   const flow = new ScriptProductionFlow({
     db: database.db,
     extractionQueue: createBullmqExtractionQueue(queues.scriptParsing),
     sourceFiles: createLocalSourceFileStore(logger),
-    voices: createTtsVoiceCatalog(createTtsClient()),
+    voices: createTtsVoiceCatalog(ttsClient),
+    speech: createTtsSpeech(ttsClient),
+    usage: createPostgresUsageLedger({
+      db: database.db,
+      clock: systemClock,
+      monthlyBudget: env.SPEECH_MONTHLY_BUDGET,
+    }),
+    speechAccounts: globalSpeechAccountResolver,
+    synthesisQueue: pendingSynthesisQueue,
     clock: systemClock,
     logger,
   });

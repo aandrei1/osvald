@@ -17,11 +17,13 @@ import {
   lineSchema,
   lossSummarySchema,
   noContentSchema,
+  previewVoiceBodySchema,
   reviseLineBodySchema,
   scriptDetailSchema,
   scriptListQuerySchema,
   scriptListResponseSchema,
   stageChangedResponseSchema,
+  synthesisEstimateSchema,
   updateCharacterBodySchema,
   workspaceIdQuerySchema,
 } from '@osvald/shared';
@@ -431,6 +433,137 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         request.query.expectedStage,
       );
       return reply.status(204).send(null);
+    },
+  );
+
+  app.get(
+    '/:id/synthesis-estimate',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'What generating the audio would spend',
+        description:
+          "Editor only. Characters of the Azure-voiced lines that have no audio or a stale one, against what is left of this month's budget.",
+        security: [{ bearerAuth: [] }],
+        params: idParamsSchema,
+        response: {
+          200: synthesisEstimateSchema,
+          401: apiErrorSchema,
+          403: apiErrorSchema,
+          404: apiErrorSchema,
+        },
+      },
+    },
+    async (request) =>
+      app.scriptFlow.estimateSynthesis({ userId: request.user.sub }, request.params.id),
+  );
+
+  app.post(
+    '/:id/preview-voice',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'Listen to an Azure voice',
+        description:
+          "Editor only. Returns WAV. The characters count against the month's budget. Offline voices use `/tts/speak`.",
+        security: [{ bearerAuth: [] }],
+        params: idParamsSchema,
+        body: previewVoiceBodySchema,
+        // No `response` schemas: a success is audio (see `/tts/speak`).
+        produces: ['audio/wav', 'application/json'],
+      },
+    },
+    async (request, reply) => {
+      const speech = await app.scriptFlow.previewVoice(
+        { userId: request.user.sub },
+        request.params.id,
+        request.body.text,
+        request.body.voiceId,
+      );
+      return reply
+        .type(speech.contentType)
+        .header('cache-control', 'private, max-age=604800, immutable')
+        .send(speech.audio);
+    },
+  );
+
+  const synthesisCommandResponses = {
+    202: stageChangedResponseSchema,
+    400: apiErrorSchema,
+    401: apiErrorSchema,
+    403: apiErrorSchema,
+    404: apiErrorSchema,
+    409: apiErrorSchema,
+  };
+
+  app.post(
+    '/:id/synthesis',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'Generate the audio of the Azure-voiced lines',
+        description:
+          'Editor only, from `in_review` or `ready`. Runs in the background; the script moves to `synthesizing`. 409 when no line needs audio.',
+        security: [{ bearerAuth: [] }],
+        params: idParamsSchema,
+        body: expectedStageSchema,
+        response: synthesisCommandResponses,
+      },
+    },
+    async (request, reply) => {
+      const { script } = await app.scriptFlow.submitForSynthesis(
+        { userId: request.user.sub },
+        request.params.id,
+        request.body.expectedStage,
+      );
+      return reply.status(202).send({ script });
+    },
+  );
+
+  app.post(
+    '/:id/synthesis/stop',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'Stop generating audio',
+        description:
+          'Editor only. Audio already generated is kept; the script returns to `in_review`.',
+        security: [{ bearerAuth: [] }],
+        params: idParamsSchema,
+        body: expectedStageSchema,
+        response: synthesisCommandResponses,
+      },
+    },
+    async (request, reply) => {
+      const { script } = await app.scriptFlow.stopSynthesis(
+        { userId: request.user.sub },
+        request.params.id,
+        request.body.expectedStage,
+      );
+      return reply.status(202).send({ script });
+    },
+  );
+
+  app.post(
+    '/:id/synthesis/resume',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'Continue a synthesis that paused for the budget',
+        description: 'Editor only, from `paused_budget`.',
+        security: [{ bearerAuth: [] }],
+        params: idParamsSchema,
+        body: expectedStageSchema,
+        response: synthesisCommandResponses,
+      },
+    },
+    async (request, reply) => {
+      const { script } = await app.scriptFlow.resumeSynthesis(
+        { userId: request.user.sub },
+        request.params.id,
+        request.body.expectedStage,
+      );
+      return reply.status(202).send({ script });
     },
   );
 

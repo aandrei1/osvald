@@ -14,6 +14,7 @@ import {
   NotImplementedError,
   UnauthorizedError,
 } from '../lib/errors.js';
+import { SpeechError } from '../ports/speech.js';
 
 /**
  * One place that turns thrown errors into the `ApiError` shape from
@@ -27,8 +28,10 @@ const STATUS_TEXT: Record<number, string> = {
   404: 'Not Found',
   409: 'Conflict',
   413: 'Payload Too Large',
+  429: 'Too Many Requests',
   500: 'Internal Server Error',
   501: 'Not Implemented',
+  502: 'Bad Gateway',
   503: 'Service Unavailable',
 };
 
@@ -54,6 +57,11 @@ function toStatusAndMessage(error: unknown): { statusCode: number; message: stri
   }
   if (error instanceof ConflictError) {
     return { statusCode: 409, message: error.message };
+  }
+
+  if (error instanceof SpeechError) {
+    const statusCode = error.kind === 'busy' ? 429 : error.kind === 'unavailable' ? 503 : 502;
+    return { statusCode, message: error.message };
   }
 
   const fastifyError = error as FastifyError;

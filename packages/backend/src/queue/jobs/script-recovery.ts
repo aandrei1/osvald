@@ -21,7 +21,15 @@ export interface ScriptRecoveryContext {
 export async function processScriptRecoveryJob(
   ctx: ScriptRecoveryContext,
 ): Promise<RecoveryReport> {
-  const report = await ctx.flow.recoverStuckExtractions({ graceMs: ctx.graceMs });
+  const [extraction, synthesis] = [
+    await ctx.flow.recoverStuckExtractions({ graceMs: ctx.graceMs }),
+    await ctx.flow.recoverStuckSynthesis({ graceMs: ctx.graceMs }),
+  ];
+  const report: RecoveryReport = {
+    checked: extraction.checked + synthesis.checked,
+    requeued: extraction.requeued + synthesis.requeued,
+    failed: extraction.failed + synthesis.failed,
+  };
 
   if (report.requeued > 0 || report.failed > 0) {
     ctx.logger.warn(

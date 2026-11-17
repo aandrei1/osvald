@@ -57,6 +57,13 @@
       "when": 1794876393438,
       "tag": "0007_speech_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794876687632,
+      "tag": "0008_script_line_synthesized_characters",
+      "breakpoints": true
     }
   ]
 }

@@ -55,6 +55,7 @@ const lineRow: LineRow = {
   text: '(Valère intră.)',
   originalText: null,
   audioState: 'none',
+  synthesizedCharacters: 0,
   createdAt,
   updatedAt,
 };
