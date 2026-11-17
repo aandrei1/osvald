@@ -196,6 +196,12 @@ services:
       TTS_DATA_DIR: /data
       TTS_CACHE_MAX_BYTES: ${TTS_CACHE_MAX_BYTES:-536870912}
       TTS_MAX_CONCURRENCY: ${TTS_MAX_CONCURRENCY:-2}
+      # Azure is optional: without a key the provider stays off. Add `azure`
+      # to TTS_PROVIDERS to turn it on.
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+      TTS_AZURE_VOICES: ${TTS_AZURE_VOICES:-ro-RO-AlinaNeural}
+      TTS_AZURE_MAX_REQUESTS_PER_MINUTE: ${TTS_AZURE_MAX_REQUESTS_PER_MINUTE:-18}
     ports:
       - '${TTS_SERVICE_PORT:-8002}:8000'
     volumes:
