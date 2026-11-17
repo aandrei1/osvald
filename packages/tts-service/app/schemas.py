@@ -50,3 +50,28 @@ class HealthResponse(BaseModel):
     engine: str
     ready: bool
     voice_count: int
+
+
+class StoreRequest(BaseModel):
+    """Body of `POST /store`: same fields as `/synthesize`."""
+
+    text: str = Field(min_length=1)
+    voice_id: str = Field(min_length=1)
+
+
+class StoreResponse(BaseModel):
+    """Result of `POST /store`."""
+
+    key: str = Field(description="Pass to `GET /store/{key}`")
+    stored: bool = Field(description="False when the file was already in the store")
+    billed_characters: int = Field(description="0 when nothing reached the provider")
+
+
+class PruneRequest(BaseModel):
+    """Body of `POST /store/prune`."""
+
+    keep: list[str] = Field(description="Every key the backend still references")
+
+
+class PruneResponse(BaseModel):
+    removed: int

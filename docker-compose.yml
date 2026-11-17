@@ -196,6 +196,8 @@ services:
       TTS_DATA_DIR: /data
       TTS_CACHE_MAX_BYTES: ${TTS_CACHE_MAX_BYTES:-536870912}
       TTS_MAX_CONCURRENCY: ${TTS_MAX_CONCURRENCY:-2}
+      TTS_STORE_DIR: /library
+      TTS_STORE_PRUNE_MIN_AGE_SECONDS: ${TTS_STORE_PRUNE_MIN_AGE_SECONDS:-3600}
       # Azure is optional: without a key the provider stays off. Add `azure`
       # to TTS_PROVIDERS to turn it on.
       AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
@@ -207,6 +209,9 @@ services:
     volumes:
       # Keeps the models and the rendered-line cache across rebuilds.
       - tts-data:/data
+      # Permanent audio (paid for in provider quota): separate from the
+      # evictable cache above, so it is never trimmed by size.
+      - tts-library:/library
     healthcheck:
       test:
         [
@@ -224,4 +229,5 @@ volumes:
   postgres-data:
   redis-data:
   tts-data:
+  tts-library:
   uploads-data:

@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1 făcut**, urmează **4.2**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1 și 4.2 făcute**, urmează **4.3**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -299,6 +299,18 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - un endpoint de citire după cheie, ca repetiția să redea audio-ul fără să sintetizeze din nou;
 - un job de curățare a fișierelor nefolosite, pe baza listei de chei încă referite, primită de la backend;
 - teste: cheie existentă fără apel la provider, scriere atomică (fără fișiere pe jumătate), curățarea.
+
+**Făcut 2026-11-17.** Cod în `packages/tts-service/app/store.py` și rutele din `routers/tts.py`; 56 de teste verzi (10 noi, în `tests/test_store.py`). Detalii:
+
+- **Volum separat:** `tts-library` montat la `/library` (`TTS_STORE_DIR`), în afara `/data`, unde cache-ul LRU taie după mărime. Nimic din store nu se evacuează după dimensiune.
+- **Cheia** e aceeași `hash(voiceId + text exact)` ca în cache (32 hex), deci backend-ul o poate calcula identic.
+- **`POST /store {text, voice_id}`** sintetizează în store doar dacă lipsește; răspunde `{key, stored, billed_characters}`. Cheie existentă: 0 caractere, fără apel la provider. Dacă linia e deja în cache-ul LRU (o previzualizare), se copiază de acolo, tot fără apel.
+- **`GET /store/{key}`** întoarce WAV-ul (404 și pentru o cheie malformată; cheile sunt validate ca 32 hex, nu ajung la sistemul de fișiere altfel).
+- **`POST /store/prune {keep: [...]}`** șterge fișierele nelistate. **Abatere/adăugare:** fișierele mai tinere de `TTS_STORE_PRUNE_MIN_AGE_SECONDS` (implicit 3600) scapă chiar dacă nu sunt listate, fiindcă backend-ul poate să fi citit lista chiar înainte să se termine o generare, iar audio-ul proaspăt a consumat deja cotă. Curăță și resturile `.part` vechi.
+- **Scriere atomică:** fișier temporar unic per scriere, apoi rename; o scriere eșuată nu lasă nimic pe disc.
+- **De apelat:** jobul care cheamă `prune` periodic vine la 4.6, cu lista de chei din baza de date.
+
+**De făcut de Andrei:** reconstruiește imaginea `tts-service` (volumul `tts-library` apare singur).
 
 #### 4.3 `expectedStage` pe comenzile existente
 

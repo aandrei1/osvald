@@ -94,6 +94,8 @@ logged.
 | `TTS_ALLOW_DOWNLOAD`                | `true`               | Fetch missing models on first use      |
 | `TTS_MAX_TEXT_LENGTH`               | `2000`               | Longest line accepted                  |
 | `TTS_CACHE_MAX_BYTES`               | `536870912`          | Cache cap; least recently used evicted |
+| `TTS_STORE_DIR`                     | `/library`           | Permanent audio store (`POST /store`, `GET /store/{key}`); never evicted by size |
+| `TTS_STORE_PRUNE_MIN_AGE_SECONDS`   | `3600`               | `POST /store/prune` spares unlisted files younger than this |
 | `TTS_MAX_CONCURRENCY`               | `2`                  | Parallel synthesis jobs                |
 | `AZURE_SPEECH_KEY`                  | none                 | Azure Speech key; unset disables Azure |
 | `AZURE_SPEECH_REGION`               | none                 | e.g. `swedencentral`                   |

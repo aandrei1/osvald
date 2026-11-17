@@ -54,6 +54,10 @@ class Settings:
     allow_download: bool
     #: Longest line the service will synthesise, in characters.
     max_text_length: int
+    #: Permanent audio store, on its own volume so the LRU cache never touches it.
+    store_dir: Path
+    #: Unlisted stored files younger than this survive a prune.
+    store_prune_min_age_seconds: int
     #: Upper bound on the audio cache, in bytes.
     cache_max_bytes: int
     #: Synthesis jobs allowed to run at once. CPU inference does not benefit
@@ -74,6 +78,8 @@ def load_settings() -> Settings:
         ),
         providers=_env_list("TTS_PROVIDERS", ["piper", "mms"]),
         data_dir=Path(os.getenv("TTS_DATA_DIR", "/data")),
+        store_dir=Path(os.getenv("TTS_STORE_DIR", "/library")),
+        store_prune_min_age_seconds=_env_int("TTS_STORE_PRUNE_MIN_AGE_SECONDS", 3600),
         allow_download=os.getenv("TTS_ALLOW_DOWNLOAD", "true").lower() == "true",
         max_text_length=_env_int("TTS_MAX_TEXT_LENGTH", 2_000),
         cache_max_bytes=_env_int("TTS_CACHE_MAX_BYTES", 512 * 1024 * 1024),
