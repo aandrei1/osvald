@@ -9,6 +9,7 @@ export * from './scripts.js';
 export * from './scenes.js';
 export * from './characters.js';
 export * from './lines.js';
+export * from './speech-usage.js';
 
 // Relations must be imported so drizzle registers them.
 export * from './relations.js';

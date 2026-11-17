@@ -98,7 +98,7 @@ export async function tryCreateTestDatabase(url = testDatabaseUrl()): Promise<Te
     db,
     async truncate(): Promise<void> {
       await client.unsafe(
-        'truncate table lines, scenes, characters, scripts, invitations, workspace_members, workspaces, users restart identity cascade',
+        'truncate table lines, scenes, characters, scripts, invitations, speech_usage, workspace_members, workspaces, users restart identity cascade',
       );
     },
     async close(): Promise<void> {

@@ -78,6 +78,13 @@ const envSchema = z.object({
    */
   TTS_SYNTHESIS_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
 
+  /**
+   * Characters the global speech account may bill per UTC month. Azure's free
+   * tier is 500.000, so the default leaves a margin for what our own count
+   * cannot see (portal tests, previews that bypass the ledger).
+   */
+  SPEECH_MONTHLY_BUDGET: z.coerce.number().int().positive().default(450_000),
+
   // Queue worker
   SCRIPT_PARSING_WORKER_ENABLED: booleanFromString(),
   SCRIPT_PARSING_CONCURRENCY: z.coerce.number().int().positive().default(2),
