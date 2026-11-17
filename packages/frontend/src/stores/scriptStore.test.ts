@@ -16,8 +16,17 @@ const api = vi.hoisted(() => ({
 
 vi.mock('@/services/api', () => ({
   api,
+  ApiError: class ApiError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+      super(message);
+      this.status = status;
+    }
+  },
   toErrorMessage: (error: unknown) => (error instanceof Error ? error.message : 'Unexpected error'),
 }));
+
+import { ApiError } from '@/services/api';
 
 import { useScriptStore } from './scriptStore';
 
@@ -162,9 +171,13 @@ describe('reparseScript', () => {
       script: { ...SCRIPT, stage: 'extracting' },
     });
 
+    api.listScripts.mockResolvedValue({ items: [SCRIPT], total: 1 });
+
     const store = useScriptStore();
+    await store.fetchScripts(WORKSPACE_ID);
     await expect(store.reparseScript(SCRIPT.id)).resolves.toBe(true);
 
+    expect(api.reparseScript).toHaveBeenCalledWith(SCRIPT.id, 'in_review');
     expect(store.scripts[0]?.stage).toBe('extracting');
     expect(store.parsingIds).toContain(SCRIPT.id);
   });
@@ -213,6 +226,7 @@ describe('deleteScript', () => {
 
     await expect(store.deleteScript(SCRIPT.id)).resolves.toBe(true);
 
+    expect(api.deleteScript).toHaveBeenCalledWith(SCRIPT.id, 'in_review');
     expect(store.scripts).toEqual([]);
     expect(store.total).toBe(0);
     expect(store.currentScript).toBeNull();
@@ -287,7 +301,7 @@ describe('review', () => {
 
     await expect(store.reviseLine('line-1', 'Altfel.')).resolves.toBe(true);
 
-    expect(api.reviseLine).toHaveBeenCalledWith(SCRIPT.id, 'line-1', 'Altfel.');
+    expect(api.reviseLine).toHaveBeenCalledWith(SCRIPT.id, 'line-1', 'Altfel.', 'in_review');
     const [first, second] = store.currentScript?.scenes[0]?.lines ?? [];
     expect(first).toMatchObject({ text: 'Altfel.', originalText: 'Nimic, tată.' });
     expect(second?.text).toBe('Nimic, tată.');
@@ -315,8 +329,56 @@ describe('review', () => {
 
     await expect(store.castVoice('harpagon', 'piper:ro-emil')).resolves.toBe(true);
 
-    expect(api.castVoice).toHaveBeenCalledWith(SCRIPT.id, 'harpagon', 'piper:ro-emil');
+    expect(api.castVoice).toHaveBeenCalledWith(SCRIPT.id, 'harpagon', 'piper:ro-emil', 'in_review');
     expect(store.currentScript?.characters[0]?.voiceId).toBe('piper:ro-emil');
+  });
+
+  describe('when the script moved on since the client last saw it', () => {
+    const conflict = () => new ApiError('Script changed in the meantime', 409);
+
+    it('reloads the script and asks the user to look again, without applying the edit', async () => {
+      api.reviseLine.mockRejectedValue(conflict());
+      api.getScript.mockResolvedValue({ ...REVIEWED, stage: 'synthesizing' });
+
+      const store = useScriptStore();
+      store.currentScript = REVIEWED;
+
+      await expect(store.reviseLine('line-1', 'Altfel.')).resolves.toBe(false);
+
+      expect(api.getScript).toHaveBeenCalledWith(SCRIPT.id);
+      expect(store.currentScript?.stage).toBe('synthesizing');
+      expect(store.currentScript?.scenes[0]?.lines[0]?.text).toBe('Nimic, tată.');
+      expect(store.error).toMatch(/changed in the meantime/);
+    });
+
+    it('sends the reloaded stage on the next try', async () => {
+      api.reviseLine.mockRejectedValueOnce(conflict());
+      api.getScript.mockResolvedValue({ ...REVIEWED, stage: 'ready' });
+      api.reviseLine.mockResolvedValue({ ...LINE, text: 'Altfel.', originalText: LINE.text });
+
+      const store = useScriptStore();
+      store.currentScript = REVIEWED;
+
+      await store.reviseLine('line-1', 'Altfel.');
+      await expect(store.reviseLine('line-1', 'Altfel.')).resolves.toBe(true);
+
+      expect(api.reviseLine).toHaveBeenLastCalledWith(SCRIPT.id, 'line-1', 'Altfel.', 'ready');
+      expect(store.error).toBeNull();
+    });
+
+    it('keeps the script in the library when a stale delete is refused', async () => {
+      api.listScripts.mockResolvedValue({ items: [SCRIPT], total: 1 });
+      api.deleteScript.mockRejectedValue(conflict());
+      api.getScript.mockResolvedValue({ ...DETAIL, stage: 'extracting' });
+
+      const store = useScriptStore();
+      await store.fetchScripts(WORKSPACE_ID);
+
+      await expect(store.deleteScript(SCRIPT.id)).resolves.toBe(false);
+
+      expect(store.scripts[0]?.stage).toBe('extracting');
+      expect(store.total).toBe(1);
+    });
   });
 
   it('re-reads a ready script when a new voice makes its audio stale', async () => {

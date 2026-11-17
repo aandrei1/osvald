@@ -6,11 +6,12 @@ import {
   type LossSummary,
   type Script,
   type ScriptDetail,
+  type ScriptStage,
 } from '@osvald/shared';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { api, toErrorMessage, type UploadScriptInput } from '@/services/api';
+import { ApiError, api, toErrorMessage, type UploadScriptInput } from '@/services/api';
 
 /**
  * The library of one workspace and the currently opened script.
@@ -106,6 +107,62 @@ export const useScriptStore = defineStore('script', () => {
 
     if (currentScript.value?.id === updated.id) {
       currentScript.value = { ...currentScript.value, ...updated };
+    }
+  }
+
+  /** The stage this client last saw for a script, which the commands send back as `expectedStage`. */
+  function seenStage(id: string): ScriptStage | null {
+    if (currentScript.value?.id === id) {
+      return currentScript.value.stage;
+    }
+    return scripts.value.find((script) => script.id === id)?.stage ?? null;
+  }
+
+  /**
+   * Runs one command with the stage this client saw. A 409 means the script moved
+   * on (another device, a worker): the script is re-read and the user is told to
+   * look again before repeating the action. Returns `false` on any failure.
+   */
+  async function command(
+    id: string,
+    run: (expectedStage: ScriptStage) => Promise<void>,
+  ): Promise<boolean> {
+    const expectedStage = seenStage(id);
+    if (expectedStage === null) {
+      error.value = 'This script is not loaded. Reload it and try again.';
+      return false;
+    }
+
+    error.value = null;
+
+    try {
+      await run(expectedStage);
+      return true;
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        await reloadAfterConflict(id);
+      } else {
+        error.value = toErrorMessage(caught);
+      }
+      return false;
+    }
+  }
+
+  /** Re-reads a script whose stage no longer matched, then explains why the action did not run. */
+  async function reloadAfterConflict(id: string): Promise<void> {
+    try {
+      const detail = await api.getScript(id);
+      mergeScript(detail);
+      if (currentScript.value?.id === id) {
+        currentScript.value = detail;
+      }
+      if (isWorkStage(detail.stage)) {
+        watchParsing(id);
+      }
+      error.value = 'This script changed in the meantime and was reloaded. Check it and try again.';
+    } catch (caught) {
+      // Deleted elsewhere, or the connection dropped: say so instead of keeping a stale screen.
+      error.value = toErrorMessage(caught);
     }
   }
 
@@ -219,17 +276,11 @@ export const useScriptStore = defineStore('script', () => {
 
   /** Extracts the stored PDF again, e.g. after a failure. Confirm with `previewLoss` first. */
   async function reparseScript(id: string): Promise<boolean> {
-    error.value = null;
-
-    try {
-      const response = await api.reparseScript(id);
+    return command(id, async (expectedStage) => {
+      const response = await api.reparseScript(id, expectedStage);
       mergeScript(response.script);
       watchParsing(id);
-      return true;
-    } catch (caught) {
-      error.value = toErrorMessage(caught);
-      return false;
-    }
+    });
   }
 
   /** Corrects a role's gender in the open script. */
@@ -239,17 +290,10 @@ export const useScriptStore = defineStore('script', () => {
       return false;
     }
 
-    error.value = null;
-
-    try {
-      const updated = await api.setCharacterGender(script.id, characterId, gender);
-
+    return command(script.id, async (expectedStage) => {
+      const updated = await api.setCharacterGender(script.id, characterId, gender, expectedStage);
       mergeCharacter(script.id, updated);
-      return true;
-    } catch (caught) {
-      error.value = toErrorMessage(caught);
-      return false;
-    }
+    });
   }
 
   /** Swaps one character of the open script for the server's version. */
@@ -277,26 +321,19 @@ export const useScriptStore = defineStore('script', () => {
       return false;
     }
 
-    error.value = null;
-
-    try {
+    return command(script.id, async (expectedStage) => {
       const previous = script.characters.find((character) => character.id === characterId);
-      const updated = await api.castVoice(script.id, characterId, voiceId);
+      const updated = await api.castVoice(script.id, characterId, voiceId, expectedStage);
       mergeCharacter(script.id, updated);
 
       if (
         previous !== undefined &&
         previous.voiceId !== updated.voiceId &&
-        script.stage === 'ready'
+        expectedStage === 'ready'
       ) {
         await refreshCurrentScript();
       }
-
-      return true;
-    } catch (caught) {
-      error.value = toErrorMessage(caught);
-      return false;
-    }
+    });
   }
 
   /** Saves the editor's text for a line of the open script. */
@@ -306,10 +343,8 @@ export const useScriptStore = defineStore('script', () => {
       return false;
     }
 
-    error.value = null;
-
-    try {
-      const updated = await api.reviseLine(script.id, lineId, text);
+    return command(script.id, async (expectedStage) => {
+      const updated = await api.reviseLine(script.id, lineId, text, expectedStage);
 
       if (currentScript.value?.id === script.id) {
         currentScript.value = {
@@ -324,19 +359,12 @@ export const useScriptStore = defineStore('script', () => {
           ),
         };
       }
-
-      return true;
-    } catch (caught) {
-      error.value = toErrorMessage(caught);
-      return false;
-    }
+    });
   }
 
   async function deleteScript(id: string): Promise<boolean> {
-    error.value = null;
-
-    try {
-      await api.deleteScript(id);
+    return command(id, async (expectedStage) => {
+      await api.deleteScript(id, expectedStage);
 
       scripts.value = scripts.value.filter((script) => script.id !== id);
       total.value = Math.max(total.value - 1, 0);
@@ -344,12 +372,7 @@ export const useScriptStore = defineStore('script', () => {
       if (currentScript.value?.id === id) {
         currentScript.value = null;
       }
-
-      return true;
-    } catch (caught) {
-      error.value = toErrorMessage(caught);
-      return false;
-    }
+    });
   }
 
   /** Re-reads the open script. */

@@ -17,6 +17,13 @@ const api = vi.hoisted(() => ({
 
 vi.mock('@/services/api', () => ({
   api,
+  ApiError: class ApiError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+      super(message);
+      this.status = status;
+    }
+  },
   toErrorMessage: (error: unknown) => (error instanceof Error ? error.message : 'Unexpected error'),
 }));
 
@@ -149,7 +156,7 @@ describe('editing a line', () => {
     store.draft = '  Nimic, tată  ';
     await store.saveEditing();
 
-    expect(api.reviseLine).toHaveBeenCalledWith('script-1', 'b', 'Nimic, tată');
+    expect(api.reviseLine).toHaveBeenCalledWith('script-1', 'b', 'Nimic, tată', 'in_review');
     expect(store.editingLineId).toBeNull();
     expect(store.error).toBeNull();
   });

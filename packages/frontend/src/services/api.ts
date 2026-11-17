@@ -24,6 +24,7 @@ import {
   type AuthResponse,
   type Character,
   type CharacterListResponse,
+  type ExpectedStage,
   type Gender,
   type HealthResponse,
   type InvitationListResponse,
@@ -34,6 +35,7 @@ import {
   type MeResponse,
   type RegisterBody,
   type ScriptDetail,
+  type ScriptStage,
   type ScriptListResponse,
   type SynthesizeSpeechBody,
   type TtsVoicesResponse,
@@ -372,9 +374,10 @@ export const api = {
   },
 
   /** Extracts the stored PDF again, under a new run. */
-  reparseScript(id: string): Promise<StageChangedResponse> {
+  reparseScript(id: string, expectedStage: ScriptStage): Promise<StageChangedResponse> {
     return request(`/scripts/${encodeURIComponent(id)}/reparse`, stageChangedResponseSchema, {
       method: 'POST',
+      body: { expectedStage } satisfies ExpectedStage,
     });
   },
 
@@ -384,34 +387,53 @@ export const api = {
   },
 
   /** Marks the gender `manual`, so a reparse keeps it. */
-  setCharacterGender(scriptId: string, characterId: string, gender: Gender): Promise<Character> {
+  setCharacterGender(
+    scriptId: string,
+    characterId: string,
+    gender: Gender,
+    expectedStage: ScriptStage,
+  ): Promise<Character> {
     return request(
       `/scripts/${encodeURIComponent(scriptId)}/characters/${encodeURIComponent(characterId)}`,
       characterSchema,
-      { method: 'PATCH', body: { gender } satisfies UpdateCharacterBody },
+      { method: 'PATCH', body: { gender, expectedStage } satisfies UpdateCharacterBody },
     );
   },
 
   /** Casts the role with a voice from `listTtsVoices`; `null` clears it. */
-  castVoice(scriptId: string, characterId: string, voiceId: string | null): Promise<Character> {
+  castVoice(
+    scriptId: string,
+    characterId: string,
+    voiceId: string | null,
+    expectedStage: ScriptStage,
+  ): Promise<Character> {
     return request(
       `/scripts/${encodeURIComponent(scriptId)}/characters/${encodeURIComponent(characterId)}/voice`,
       characterSchema,
-      { method: 'PUT', body: { voiceId } satisfies CastVoiceBody },
+      { method: 'PUT', body: { voiceId, expectedStage } satisfies CastVoiceBody },
     );
   },
 
   /** Saves the editor's text for a line; the server keeps the extracted text beside it. */
-  reviseLine(scriptId: string, lineId: string, text: string): Promise<Line> {
+  reviseLine(
+    scriptId: string,
+    lineId: string,
+    text: string,
+    expectedStage: ScriptStage,
+  ): Promise<Line> {
     return request(
       `/scripts/${encodeURIComponent(scriptId)}/lines/${encodeURIComponent(lineId)}`,
       lineSchema,
-      { method: 'PATCH', body: { text } satisfies ReviseLineBody },
+      { method: 'PATCH', body: { text, expectedStage } satisfies ReviseLineBody },
     );
   },
 
-  deleteScript(id: string): Promise<null> {
-    return request(`/scripts/${encodeURIComponent(id)}`, noContentSchema, { method: 'DELETE' });
+  deleteScript(id: string, expectedStage: ScriptStage): Promise<null> {
+    return request(
+      `/scripts/${encodeURIComponent(id)}${query({ expectedStage })}`,
+      noContentSchema,
+      { method: 'DELETE' },
+    );
   },
 
   login(body: LoginBody): Promise<AuthResponse> {
