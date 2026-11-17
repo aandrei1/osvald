@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). Urmează **Etapa 4**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1 făcut**, urmează **4.2**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -168,7 +168,7 @@ adapters/  ocr-service HTTP, tts-service HTTP, Postgres, SMTP
 
 - **Epuizarea cotei F0:** documentația oficială nu spune explicit. Răspunsuri de moderator pe Microsoft Q&A susțin că serviciul **se oprește până la resetul lunar** și că F0 **nu trece automat pe plată**, fiindcă pentru facturare trebuie trecut manual pe S0. Planul presupune asta, iar manualul din Etapa 4 (buget artificial ~300) acoperă doar contorul nostru, nu epuizarea reală.
 - **Resetul cotei:** nicio pagină oficială nu dă data. Presupunem luna calendaristică (UTC). `UsageLedger` o poate trata ca parametru.
-- **Termenii pentru stocarea și reutilizarea audio-ului:** nu am găsit textul Microsoft Product Terms. Răspunsuri comunitare spun că audio-ul din voci neurale prebuilt se poate folosi, inclusiv comercial, **doar pe nivelul plătit**, cu obligația de a anunța că e sintetic și interdicția de a-l folosi pentru a antrena un TTS concurent. Nu am putut confirma ce se aplică pe F0. **Andrei:** merită citiți Product Terms înainte să stocăm audio permanent (decizia „stocare după conținut”).
+- **Termenii pentru stocarea și reutilizarea audio-ului:** nu am găsit textul Microsoft Product Terms. Răspunsuri comunitare spun că audio-ul din voci neurale prebuilt se poate folosi, inclusiv comercial, **doar pe nivelul plătit**, cu obligația de a anunța că e sintetic și interdicția de a-l folosi pentru a antrena un TTS concurent. Nu am putut confirma ce se aplică pe F0. **Decis cu Andrei pe 2026-11-17:** stocăm audio-ul Azure permanent. Osvald e deocamdată necomercial și nu aduce bani. Dacă proiectul devine comercial, citim Product Terms și trecem pe S0 înainte de lansare.
 
 **Dimensiunea pieselor existente**, în caractere de dialog: Avarul 98.024, Don Juan 92.087, Tartuffe 87.796.
 
@@ -212,7 +212,7 @@ Fiecare etapă se încheie cu aplicația funcțională, testele verzi și typech
 - **Upload cu Redis căzut:** scriptul rămâne în `extracting`, iar recuperarea îl pune în coadă. Așa dispare vechiul TODO cu outbox.
 - **Joburile vechi din coadă** (fără `runId`) sunt respinse ca `UnrecoverableError`. Scripturile lor, migrate în `extracting`, sunt repuse în coadă de recuperare.
 
-**Întrebare deschisă (Andrei):** condiția `WHERE stage = … AND run_id = …` folosește starea citită de comandă pe server. Protejează două cereri simultane, dar nu și un dispozitiv cu ecran vechi: un reparse confirmat pe baza unui rezumat vechi trece dacă scriptul s-a schimbat între timp. Varianta strictă: clientul trimite etapa văzută (`expectedStage`) și primește 409 dacă nu se mai potrivește.
+**Întrebare deschisă (Andrei):** condiția `WHERE stage = … AND run_id = …` folosește starea citită de comandă pe server. Protejează două cereri simultane, dar nu și un dispozitiv cu ecran vechi: un reparse confirmat pe baza unui rezumat vechi trece dacă scriptul s-a schimbat între timp. Varianta strictă: clientul trimite etapa văzută (`expectedStage`) și primește 409 dacă nu se mai potrivește. **Decis 2026-11-17: varianta strictă**, în pasul 4.3.
 
 ### Etapa 2: workspace-uri, roluri, invitații
 
@@ -264,17 +264,83 @@ Fiecare etapă se încheie cu aplicația funcțională, testele verzi și typech
 
 ### Etapa 4: Azure și generare
 
-- **În serviciul TTS:** providerul `azure` (escape SSML, voci filtrate pe `TTS_AZURE_VOICES`, ieșire WAV 24 kHz), maparea erorilor (401 înseamnă provider indisponibil; la 429 se respectă `Retry-After`), un limitator local sub limita F0, iar serviciul merge normal fără cheie;
-- **stocare audio permanentă după conținut**, într-un volum separat de cache-ul LRU de 512 MB din `tts-service/app/cache.py`, plus un job de curățare a fișierelor nefolosite;
-- **în backend:**
-  - `SpeechAccountResolver` (acum mereu `global`);
-  - `UsageLedger` per `accountId` și lună, cu rezervare atomică și eliberare la eșec, buget implicit 450.000;
-  - `estimateSynthesis`, `previewVoice` și `submitForSynthesis`;
-- **jobul de generare:** procesează doar replicile `none` și `stale` cu voce Azure, raportează progresul și durata estimată (din ritmul real), trece în `paused_budget` la epuizare și răspunde la `stopSynthesis`;
-- **repetiția** redă audio-ul stocat și cade pe vocile offline pentru replicile lipsă;
-- **teste:**
-  - automate, cu Azure simulat: SSML și escape-ul (`&`, `<`, diacritice cu sedilă), parsarea vocilor, erorile, concurența bugetului, cache-ul care nu consumă caractere;
-  - manual, cu cheia reală, sub ~2.000 de caractere: contorul comparat cu metrica „Synthesized Characters” din portalul Azure, plus un buget setat artificial la ~300 de caractere, ca să vedem epuizarea fără să atingem cota reală.
+Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele, typecheck-ul și lint-ul sunt curate. Pașii 4.1–4.2 țin doar de serviciul TTS, pașii 4.3–4.6 de backend, iar 4.7 de frontend; 4.7 poate începe după 4.5, cu jobul simulat.
+
+**De ce începem cu Azure, nu cu backend-ul:** singura necunoscută reală e cum se comportă Azure (formatul audio, SSML-ul acceptat, cum numără caracterele, ce erori dă). Contorul, jobul și estimarea se sprijină toate pe asta. Un apel real mic, la capătul pasului 4.1, verifică presupunerile înainte să construim pe ele. `expectedStage` (4.3) e independent și mic, dar trebuie să existe înainte ca 4.5 să adauge comenzile noi.
+
+**Rămas de făcut de Andrei din Etapele 2–3:** `pnpm db:migrate` (migrarea `0006`), reconstruirea imaginilor `backend` și `worker`, încercarea manuală în browser a ecranelor de workspace și review.
+
+#### 4.1 Providerul `azure` în serviciul TTS
+
+- SSML cu escape XML (`&`, `<`, `>`; ghilimelele rămân neschimbate, fiindcă într-un nod text ar adăuga doar caractere facturate), după normalizarea diacriticelor cu sedilă la cele cu virgulă;
+- vocile vin din lista Azure, filtrate pe `TTS_AZURE_VOICES` (implicit `ro-RO-AlinaNeural`), cu lista ținută în memorie;
+- ieșire WAV mono la 24 kHz, același format ca restul providerilor;
+- maparea erorilor: 401 sau 403 înseamnă provider indisponibil (cheie greșită), la 429 se respectă `Retry-After` și se reîncearcă cu backoff, iar 5xx e eroare temporară;
+- un limitator local sub limita F0 (20 de cereri în 60 s);
+- fără `AZURE_SPEECH_KEY`, providerul nu apare, iar serviciul merge normal cu Piper și MMS;
+- răspunsul raportează câte caractere facturabile a trimis (textul SSML după escape, fără `<speak>` și `<voice>`);
+- teste cu Azure simulat: SSML și escape, parsarea vocilor, erorile, limitatorul, pornirea fără cheie;
+- **la final, un apel real:** o propoziție scurtă (sub 100 de caractere) cu Alina, ca să confirmăm cheia, regiunea `swedencentral`, formatul audio și numărarea caracterelor.
+
+**Făcut 2026-11-17.** Cod în `packages/tts-service/app/providers/azure.py`, 46 de teste verzi (23 noi, în `tests/test_azure.py`), plus un apel real. Detalii și abateri:
+
+- **Providerul e dezactivat implicit.** `azure` nu e în `TTS_PROVIDERS` decât dacă îl adaugi (implicit rămâne `piper,mms`). Fără cheie nu apare oricum. Motivul: până la pasul 4.4 nu există contor în backend, iar `/tts/speak` ar expune vocea Alina oricărei previzualizări sau repetiții, cu consum de cotă necontorizat. De activat la 4.4–4.5, când previzualizarea trece prin `UsageLedger`.
+- **Ieșire:** PCM brut 24 kHz pe 16 biți (`raw-24khz-16bit-mono-pcm`), împachetat în WAV de serviciu, ca la ceilalți provideri.
+- **Caractere facturabile:** `Audio.billed_characters` (nou în contractul providerilor, 0 pentru Piper și MMS) și antetul de răspuns `x-tts-billed-characters`. Numărul e lungimea textului după escape, în code points, fără `<speak>` și `<voice>`. Un cache hit întoarce 0.
+- **Erori:** 401 sau 403 înseamnă `503` (fără reîncercări); 429 așteaptă `Retry-After` (maximum 30 s, altfel backoff 1, 2, 4 s) și reîncearcă de până la 4 ori, apoi răspunde `429` cu `Retry-After`; 5xx și erorile de rețea se reîncearcă, apoi `502`; orice alt 4xx e `502` imediat. Fiecare încercare ocupă un loc în limitator.
+- **Limitator:** fereastră glisantă, 18 cereri pe minut (`TTS_AZURE_MAX_REQUESTS_PER_MINUTE`), sub cele 20 ale F0. Blochează firul de lucru, nu serviciul.
+- **Lista de voci** se încarcă într-un fir de fundal, cu reîncercări, ca pornirea să nu depindă de Azure. Până se încarcă, `/voices` nu are intrarea Azure; `synthesize` merge oricum pentru vocile configurate.
+- **Apel real:** lista de voci (`ro-RO-AlinaNeural`, feminin, vizibilă prin `/voices`) și o sinteză de 25 de caractere: `"Bună ziua & Ţara noastră."` a dat WAV 24 kHz mono, 2,58 s, `x-tts-billed-characters: 29` (25 de caractere plus 4 din `&amp;`), cu sedila corectată în `Ț`. A doua cerere a venit din cache cu 0. Au fost consumate 29 de caractere din cota F0. Cifra de 29 rămâne de confruntat cu metrica „Synthesized Characters” din portalul Azure la 4.8.
+
+#### 4.2 Stocarea audio permanentă
+
+- fișiere după conținut, cu cheia `hash(voiceId + text exact)`, într-un volum separat de cache-ul LRU de 512 MB din `tts-service/app/cache.py`;
+- o cerere pentru o cheie deja stocată nu ajunge la Azure și nu consumă caractere;
+- un endpoint de citire după cheie, ca repetiția să redea audio-ul fără să sintetizeze din nou;
+- un job de curățare a fișierelor nefolosite, pe baza listei de chei încă referite, primită de la backend;
+- teste: cheie existentă fără apel la provider, scriere atomică (fără fișiere pe jumătate), curățarea.
+
+#### 4.3 `expectedStage` pe comenzile existente
+
+- comenzile care schimbă scriptul (`reparse`, `delete`, `reviseLine`, `confirmGender`, `castVoice`) primesc etapa văzută de client și răspund cu 409 dacă nu se mai potrivește;
+- schema cererii în `shared`, iar frontend-ul trimite etapa din store și, la 409, reîncarcă scriptul cu un mesaj clar;
+- teste: comandă cu etapa veche, două dispozitive.
+
+#### 4.4 Porturile din backend
+
+- `SpeechAccountResolver.accountFor(workspaceId)`, deocamdată mereu `global`, cu cheia din `.env`;
+- `UsageLedger`: tabel nou per `accountId` și lună (UTC), rezervare atomică înainte de apel și eliberare la eșec, buget implicit 450.000, configurabil;
+- `SpeechPort` și `AudioStore`, cu adaptoare HTTP peste serviciul TTS;
+- teste pe Postgres real: rezervări simultane care nu depășesc bugetul, eliberarea la eșec, trecerea în luna următoare.
+
+#### 4.5 Comenzile și reacțiile din flux
+
+- `estimateSynthesis` (caracterele replicilor `none` și `stale` cu voce Azure, procentul din cota rămasă), `previewVoice` cu Azure (numărat în buget), `submitForSynthesis`, `stopSynthesis` și `resumeSynthesis`;
+- reacțiile `onSynthesisProgress`, `onSynthesisCompleted` și `onSynthesisPaused('budget')`;
+- recuperarea scripturilor blocate în `synthesizing`, ca la `extracting`;
+- `synthesizedCharacterCount` în rezumatul de pierderi;
+- o voce schimbată pe una offline readuce replicile la `none`, nu la `stale` (TODO-ul din `markCharacterAudioStale`);
+- teste pe tranziții, `runId` vechi și concurența cu `reviseLine`.
+
+#### 4.6 Jobul de generare
+
+- procesează doar replicile `none` și `stale` cu voce Azure; didascaliile rămân pe vocile offline;
+- înainte de fiecare apel verifică etapa și `runId`, apoi rezervă caracterele;
+- raportează progresul și durata estimată, din ritmul real;
+- trece în `paused_budget` când bugetul nu mai ajunge și se oprește la `stopSynthesis`;
+- teste cu Azure simulat: oprire la mijloc, buget epuizat la mijloc, reluare, replici deja stocate fără caractere consumate.
+
+#### 4.7 Frontend
+
+- dialog de submit cu estimarea („X caractere, Y% din cota rămasă”);
+- progres și durată estimată în `synthesizing`, butoane de stop și resume, mesaj pentru `paused_budget`;
+- „N replici de regenerat” în `ready`;
+- repetiția redă audio-ul stocat și citește cu vocile offline replicile fără audio, cu un indicator vizibil;
+- starea în store-uri Pinia, redarea în spatele interfeței audio existente.
+
+#### 4.8 Test manual cu cheia reală
+
+Sub ~2.000 de caractere: contorul nostru comparat cu metrica „Synthesized Characters” din portalul Azure, plus un buget setat artificial la ~300 de caractere, ca să vedem epuizarea fără să atingem cota reală.
 
 ### Etapa 5: finalizare
 
