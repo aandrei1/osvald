@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1, 4.2 și 4.3 făcute**, urmează **4.4**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1–4.5 făcute**, urmează **4.6**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -332,6 +332,17 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - `SpeechPort` și `AudioStore`, cu adaptoare HTTP peste serviciul TTS;
 - teste pe Postgres real: rezervări simultane care nu depășesc bugetul, eliberarea la eșec, trecerea în luna următoare.
 
+**Făcut 2026-11-17.** Porturile sunt în `backend/src/ports`, adaptoarele în `src/adapters`; 8 teste noi pe Postgres (`usage-ledger.test.ts`) și 9 pe adaptoarele HTTP (`tts-speech.test.ts`). Detalii:
+
+- **Tabelul `speech_usage`** (migrarea `0007`): cheie `(account_id, period)`, `period` = `YYYY-MM` UTC, `used_characters` cu `CHECK >= 0`.
+- **`UsageLedger`** are `reserve`, `release`, `settle` și `status`. Rezervarea e un singur `INSERT … ON CONFLICT DO UPDATE … WHERE used + n <= buget`, deci 30 de rezervări simultane nu depășesc bugetul (testat). **Adăugare față de plan:** `settle(rezervare, caractereFacturate)` înlocuiește suma rezervată cu cea facturată de Azure (cu `&` → `&amp;` iese cu câteva caractere în plus, ca la 29 vs 25 la 4.1). Poate depăși bugetul cu puțin, fiindcă caracterele sunt deja consumate. `release` și `settle` lucrează pe luna în care s-a făcut rezervarea, nu pe cea curentă.
+- **Buget:** `SPEECH_MONTHLY_BUDGET`, implicit 450.000.
+- **`SpeechPort`** (`store`, `preview`) aruncă `SpeechError` cu `kind` `busy` (429, cu `retryAfterSeconds`), `unavailable` (503 sau serviciu căzut) sau `failed`. Pentru 4.6, `busy` înseamnă reîncercare cu backoff, nu epuizarea cotei. **`AudioStore`** are `read` (null la 404) și `prune`. `TtsClient` a primit `storeLine`, `readStored`, `pruneStore` și `billedCharacters` pe `synthesize`.
+- **`SpeechAccountResolver`** întoarce mereu `global`. Cheia Azure rămâne în mediul serviciului TTS, nu în backend.
+- **Nu sunt încă injectate în `ScriptProductionFlow`:** le conectează 4.5, când există comenzi care le folosesc. Providerul `azure` rămâne dezactivat în `TTS_PROVIDERS` până atunci.
+
+**De făcut de Andrei:** `pnpm db:migrate` (migrarea `0007`).
+
 #### 4.5 Comenzile și reacțiile din flux
 
 - `estimateSynthesis` (caracterele replicilor `none` și `stale` cu voce Azure, procentul din cota rămasă), `previewVoice` cu Azure (numărat în buget), `submitForSynthesis`, `stopSynthesis` și `resumeSynthesis`;
@@ -340,6 +351,21 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - `synthesizedCharacterCount` în rezumatul de pierderi;
 - o voce schimbată pe una offline readuce replicile la `none`, nu la `stale` (TODO-ul din `markCharacterAudioStale`);
 - teste pe tranziții, `runId` vechi și concurența cu `reviseLine`.
+
+**Făcut 2026-11-17.** Cod în `flows/script-production-flow.ts`; 246 de teste verzi în backend (17 noi pe flux, pe Postgres real). Detalii și abateri:
+
+- **Permisiune nouă `script:synthesize`** (doar editorul): estimare, previzualizare Azure, submit, stop, resume.
+- **Comenzi:** `estimateSynthesis` (linii cu voce `azure:` și audio `none`/`stale`, în caractere de text, cu `percentOfRemaining` și `fitsBudget`; Azure facturează puțin peste), `previewVoice` (rezervă, apelează, `settle` sau `release`; 409 `BudgetExhaustedError` când nu ajunge bugetul), `submitForSynthesis` (blochează rândul ca `reviseLine`, 409 dacă nicio linie nu cere audio, rulare nouă), `stopSynthesis` și `resumeSynthesis` (rulare nouă, deci reacțiile jobului vechi devin `stale`; audio-ul făcut rămâne).
+- **Reacții:** `isSynthesisRunCurrent`, `onSynthesisProgress(run, lineId, billedCharacters)` (linia devine `up_to_date`, caracterele facturate se adună în `lines.synthesized_characters`, migrarea `0008`), `onSynthesisCompleted`, `onSynthesisPaused('budget')`. **Adăugare față de plan:** `onSynthesisFailed` (`synthesizing` → `in_review`), pentru un job picat definitiv; mesajul doar se loghează (TODO).
+- **Recuperare:** `recoverStuckSynthesis`, apelată de același job periodic de recuperare, care adună cele două rapoarte.
+- **`synthesizedCharacterCount`** din rezumatul de pierderi e suma `lines.synthesized_characters`, deci include audio-ul devenit între timp `stale` sau `none`.
+- **Voce schimbată:** `resetCharacterAudio` pune replicile pe `stale` doar între voci Azure, altfel pe `none`.
+- **Rute noi:** `GET /scripts/:id/synthesis-estimate`, `POST /scripts/:id/preview-voice`, `POST /scripts/:id/synthesis`, `…/synthesis/stop`, `…/synthesis/resume` (toate 202 cu `{script}`, cu `expectedStage`). `SpeechError` e tradus în 429/503/502.
+- **`/tts/speak` refuză vocile `azure:` (400)**, ca să nu consume cota necontorizat. Providerul rămâne dezactivat în `TTS_PROVIDERS` până la 4.6–4.8.
+- **Port nou `SynthesisQueue`**; în aplicație e deocamdată `pendingSynthesisQueue` (nu face nimic), deci un script trimis stă în `synthesizing` până la 4.6 și poate fi oprit.
+- **Neacoperit de teste:** rutele noi prin HTTP.
+
+**De făcut de Andrei:** `pnpm db:migrate` (migrarea `0008`).
 
 #### 4.6 Jobul de generare
 
