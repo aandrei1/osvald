@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { idSchema, isoDateTimeSchema } from './common.js';
+import { expectedStageSchema } from './script-stage.js';
 
 /**
  * A `Line` is the smallest unit of a script: either spoken text or a stage
@@ -58,7 +59,7 @@ export const lineInputSchema = lineSchema.omit({
 export type LineInput = z.infer<typeof lineInputSchema>;
 
 /** Body of `PATCH /scripts/:id/lines/:lineId`: the corrected text of a line. */
-export const reviseLineBodySchema = z.object({
+export const reviseLineBodySchema = expectedStageSchema.extend({
   text: z.string().trim().min(1).max(MAX_LINE_TEXT_LENGTH),
 });
 export type ReviseLineBody = z.infer<typeof reviseLineBodySchema>;

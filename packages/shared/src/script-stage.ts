@@ -25,6 +25,14 @@ export const SCRIPT_STAGES = [
 export const scriptStageSchema = z.enum(SCRIPT_STAGES);
 export type ScriptStage = z.infer<typeof scriptStageSchema>;
 
+/**
+ * The stage the client last saw. Every command that changes a script carries it,
+ * and the server answers 409 when the script has moved on, so a screen that went
+ * stale on another device cannot confirm an action it never saw the effect of.
+ */
+export const expectedStageSchema = z.object({ expectedStage: scriptStageSchema });
+export type ExpectedStage = z.infer<typeof expectedStageSchema>;
+
 /** Stages in which a job is (or should be) working; recovery re-queues these. */
 export const SCRIPT_WORK_STAGES = [
   'extracting',

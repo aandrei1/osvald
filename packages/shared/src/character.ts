@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { genderSchema, idSchema, isoDateTimeSchema } from './common.js';
+import { expectedStageSchema } from './script-stage.js';
 
 /** `auto` is re-detected on every parse; `manual` survives a reparse. */
 export const GENDER_SOURCES = ['auto', 'manual'] as const;
@@ -39,13 +40,13 @@ export const characterInputSchema = characterSchema.omit({
 export type CharacterInput = z.infer<typeof characterInputSchema>;
 
 /** Body of `PATCH /scripts/:id/characters/:characterId`; marks the gender `manual`. */
-export const updateCharacterBodySchema = z.object({
+export const updateCharacterBodySchema = expectedStageSchema.extend({
   gender: genderSchema,
 });
 export type UpdateCharacterBody = z.infer<typeof updateCharacterBodySchema>;
 
 /** Body of `PUT /scripts/:id/characters/:characterId/voice`; `null` clears the casting. */
-export const castVoiceBodySchema = z.object({
+export const castVoiceBodySchema = expectedStageSchema.extend({
   voiceId: z.string().min(1).max(200).nullable(),
 });
 export type CastVoiceBody = z.infer<typeof castVoiceBodySchema>;
