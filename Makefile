@@ -3,7 +3,7 @@
 	lint lint-fix format format-check typecheck \
 	test test-watch test-python coverage \
 	db-generate db-migrate db-studio db-seed \
-	docker-up docker-down docker-logs docker-reset \
+	docker-up docker-down docker-logs docker-reset stop \
 	clean
 
 help: ## Afișează această listă de comenzi
@@ -20,6 +20,9 @@ dev: ## Pornește toate serviciile în mod dev
 
 deploy: ## Pornește tot: stack Docker (cu worker + PaddleOCR) + frontend dev
 	./scripts/deploy.sh
+
+stop: ## Oprește tot: stack Docker (cu worker) + procese dev locale
+	./scripts/stop.sh
 
 dev-backend: ## Pornește doar backend-ul în mod dev
 	pnpm dev:backend
