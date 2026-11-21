@@ -88,6 +88,14 @@ const envSchema = z.object({
   // Queue worker
   SCRIPT_PARSING_WORKER_ENABLED: booleanFromString(),
   SCRIPT_PARSING_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  /** Synthesis jobs at once; Azure's own rate limit is enforced by the TTS service. */
+  SCRIPT_SYNTHESIS_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  /** How often stored audio that no line uses any more is deleted. */
+  AUDIO_PRUNE_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(6 * 60 * 60 * 1000),
   /** How often the recovery job looks for scripts stuck in a work stage. */
   SCRIPT_RECOVERY_INTERVAL_MS: z.coerce
     .number()

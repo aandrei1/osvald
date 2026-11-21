@@ -1,4 +1,16 @@
-import { and, count, desc, eq, inArray, isNotNull, like, ne, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  like,
+  ne,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import {
   isMeteredVoice,
   METERED_VOICE_PREFIX,
@@ -453,6 +465,82 @@ export async function countPendingSynthesis(
     );
 
   return { lineCount: row?.lineCount ?? 0, characterCount: row?.characterCount ?? 0 };
+}
+
+/** One line the synthesis job has to render next. */
+export interface PendingSynthesisLine {
+  lineId: string;
+  text: string;
+  voiceId: string;
+}
+
+/**
+ * The next Azure-voiced line (in reading order) whose audio is missing or
+ * stale, or `null` when none is left, with how many remain including it.
+ * Uses the same filter as `countPendingSynthesis`, so the job and the estimate
+ * agree on what "pending" means.
+ */
+export async function nextPendingSynthesisLine(
+  executor: Executor,
+  scriptId: string,
+): Promise<{ line: PendingSynthesisLine | null; remainingLines: number }> {
+  const pending = and(
+    eq(scenes.scriptId, scriptId),
+    eq(lines.type, 'dialogue'),
+    ne(lines.audioState, 'up_to_date'),
+    like(characters.voiceId, `${METERED_VOICE_PREFIX}%`),
+  );
+
+  const [next] = await executor
+    .select({ lineId: lines.id, text: lines.text, voiceId: characters.voiceId })
+    .from(lines)
+    .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+    .innerJoin(characters, eq(lines.characterId, characters.id))
+    .where(pending)
+    .orderBy(asc(scenes.orderIndex), asc(lines.orderIndex))
+    .limit(1);
+
+  if (next === undefined || next.voiceId === null) {
+    return { line: null, remainingLines: 0 };
+  }
+
+  const [total] = await executor
+    .select({ lineCount: count() })
+    .from(lines)
+    .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+    .innerJoin(characters, eq(lines.characterId, characters.id))
+    .where(pending);
+
+  return {
+    line: { lineId: next.lineId, text: next.text, voiceId: next.voiceId },
+    remainingLines: total?.lineCount ?? 1,
+  };
+}
+
+/** The stored audio of one line of a script, or `null` when the line is not in it. */
+export async function findLineAudio(
+  executor: Executor,
+  scriptId: string,
+  lineId: string,
+): Promise<{ audioKey: string | null; audioState: Line['audioState'] } | null> {
+  const [row] = await executor
+    .select({ audioKey: lines.audioKey, audioState: lines.audioState })
+    .from(lines)
+    .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+    .where(and(eq(lines.id, lineId), eq(scenes.scriptId, scriptId)))
+    .limit(1);
+
+  return row ?? null;
+}
+
+/** Every key the TTS store must keep: the audio of lines that still use it. */
+export async function listAudioKeys(executor: Executor): Promise<string[]> {
+  const rows = await executor
+    .select({ audioKey: lines.audioKey })
+    .from(lines)
+    .where(isNotNull(lines.audioKey));
+
+  return rows.flatMap((row) => (row.audioKey === null ? [] : [row.audioKey]));
 }
 
 /** Azure characters billed so far for the script's audio, including audio since made stale. */

@@ -5,9 +5,9 @@ import { Queue, Worker, type Job } from 'bullmq';
 import { createBullmqExtractionQueue } from '../adapters/bullmq-extraction-queue.js';
 import { createLocalSourceFileStore } from '../adapters/local-source-file-store.js';
 import { createPostgresUsageLedger } from '../adapters/postgres-usage-ledger.js';
-import { pendingSynthesisQueue } from '../adapters/pending-synthesis-queue.js';
+import { createBullmqSynthesisQueue } from '../adapters/bullmq-synthesis-queue.js';
 import { globalSpeechAccountResolver } from '../adapters/global-speech-account-resolver.js';
-import { createTtsSpeech } from '../adapters/tts-speech.js';
+import { createTtsAudioStore, createTtsSpeech } from '../adapters/tts-speech.js';
 import { createTtsVoiceCatalog } from '../adapters/tts-voice-catalog.js';
 import { env } from '../config/env.js';
 import { createDatabase } from '../db/client.js';
@@ -24,6 +24,17 @@ import {
   type ScriptParsingJobData,
   type ScriptParsingJobResult,
 } from './jobs/script-parsing.js';
+import {
+  AUDIO_PRUNE_QUEUE,
+  AUDIO_PRUNE_SCHEDULER_ID,
+  processAudioPruneJob,
+} from './jobs/audio-prune.js';
+import {
+  SCRIPT_SYNTHESIS_QUEUE,
+  processScriptSynthesisJob,
+  type ScriptSynthesisJobData,
+  type ScriptSynthesisJobResult,
+} from './jobs/script-synthesis.js';
 import {
   SCRIPT_RECOVERY_QUEUE,
   SCRIPT_RECOVERY_SCHEDULER_ID,
@@ -44,7 +55,9 @@ import { createQueueRegistry } from './queues.js';
 
 export interface ScriptParsingWorkerHandle {
   worker: Worker<ScriptParsingJobData, ScriptParsingJobResult>;
+  synthesisWorker: Worker<ScriptSynthesisJobData, ScriptSynthesisJobResult>;
   recoveryWorker: Worker<void, RecoveryReport>;
+  pruneWorker: Worker<void, number>;
   close(): Promise<void>;
 }
 
@@ -56,19 +69,23 @@ export function createScriptParsingWorker(logger: Logger): ScriptParsingWorkerHa
   const queues = createQueueRegistry(logger);
 
   const ttsClient = createTtsClient();
+  const speech = createTtsSpeech(ttsClient);
+  const audioStore = createTtsAudioStore(ttsClient);
+  const usage = createPostgresUsageLedger({
+    db: database.db,
+    clock: systemClock,
+    monthlyBudget: env.SPEECH_MONTHLY_BUDGET,
+  });
   const flow = new ScriptProductionFlow({
     db: database.db,
     extractionQueue: createBullmqExtractionQueue(queues.scriptParsing),
     sourceFiles: createLocalSourceFileStore(logger),
     voices: createTtsVoiceCatalog(ttsClient),
-    speech: createTtsSpeech(ttsClient),
-    usage: createPostgresUsageLedger({
-      db: database.db,
-      clock: systemClock,
-      monthlyBudget: env.SPEECH_MONTHLY_BUDGET,
-    }),
+    speech,
+    audioStore,
+    usage,
     speechAccounts: globalSpeechAccountResolver,
-    synthesisQueue: pendingSynthesisQueue,
+    synthesisQueue: createBullmqSynthesisQueue(queues.scriptSynthesis),
     clock: systemClock,
     logger,
   });
@@ -82,6 +99,44 @@ export function createScriptParsingWorker(logger: Logger): ScriptParsingWorkerHa
       concurrency: env.SCRIPT_PARSING_CONCURRENCY,
     },
   );
+
+  const synthesisWorker = new Worker<ScriptSynthesisJobData, ScriptSynthesisJobResult>(
+    SCRIPT_SYNTHESIS_QUEUE,
+    (job) => processScriptSynthesisJob(job, { flow, speech, usage, logger }),
+    { connection: redisConnectionOptions(), concurrency: env.SCRIPT_SYNTHESIS_CONCURRENCY },
+  );
+
+  synthesisWorker.on('failed', (job, error) => {
+    logger.error(`synthesis job ${job?.id ?? 'unknown'} failed`, error.message);
+  });
+  synthesisWorker.on('error', (error) => {
+    logger.warn('synthesis worker error', error.message);
+  });
+
+  const pruneQueue = new Queue<void, number>(AUDIO_PRUNE_QUEUE, {
+    connection: redisConnectionOptions(),
+    defaultJobOptions: { removeOnComplete: { count: 10 }, removeOnFail: { count: 50 } },
+  });
+  pruneQueue.on('error', (error: Error) => {
+    logger.warn('audio-prune queue error', error.message);
+  });
+  void pruneQueue
+    .upsertJobScheduler(AUDIO_PRUNE_SCHEDULER_ID, { every: env.AUDIO_PRUNE_INTERVAL_MS })
+    .catch((error: unknown) => {
+      logger.error('could not schedule the audio prune job', error);
+    });
+
+  const pruneWorker = new Worker<void, number>(
+    AUDIO_PRUNE_QUEUE,
+    () => processAudioPruneJob({ flow, store: audioStore, logger }),
+    { connection: redisConnectionOptions(), concurrency: 1 },
+  );
+  pruneWorker.on('failed', (job, error) => {
+    logger.error(`audio prune job ${job?.id ?? 'unknown'} failed`, error.message);
+  });
+  pruneWorker.on('error', (error) => {
+    logger.warn('audio prune worker error', error.message);
+  });
 
   const recoveryQueue = new Queue<void, RecoveryReport>(SCRIPT_RECOVERY_QUEUE, {
     connection: redisConnectionOptions(),
@@ -132,10 +187,17 @@ export function createScriptParsingWorker(logger: Logger): ScriptParsingWorkerHa
 
   return {
     worker,
+    synthesisWorker,
     recoveryWorker,
+    pruneWorker,
     async close(): Promise<void> {
-      await Promise.all([worker.close(), recoveryWorker.close()]);
-      await Promise.all([recoveryQueue.close(), queues.close()]);
+      await Promise.all([
+        worker.close(),
+        synthesisWorker.close(),
+        recoveryWorker.close(),
+        pruneWorker.close(),
+      ]);
+      await Promise.all([recoveryQueue.close(), pruneQueue.close(), queues.close()]);
       await database.close();
     },
   };
@@ -151,7 +213,12 @@ async function main(): Promise<void> {
 
   const handle = createScriptParsingWorker(logger);
 
-  await Promise.all([handle.worker.waitUntilReady(), handle.recoveryWorker.waitUntilReady()]);
+  await Promise.all([
+    handle.worker.waitUntilReady(),
+    handle.synthesisWorker.waitUntilReady(),
+    handle.recoveryWorker.waitUntilReady(),
+    handle.pruneWorker.waitUntilReady(),
+  ]);
   logger.info(
     `${SCRIPT_PARSING_QUEUE} worker ready (concurrency=${env.SCRIPT_PARSING_CONCURRENCY}), ` +
       `recovery every ${env.SCRIPT_RECOVERY_INTERVAL_MS} ms`,

@@ -56,6 +56,7 @@ const lineRow: LineRow = {
   originalText: null,
   audioState: 'none',
   synthesizedCharacters: 0,
+  audioKey: null,
   createdAt,
   updatedAt,
 };

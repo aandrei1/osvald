@@ -3,6 +3,11 @@ import { Queue } from 'bullmq';
 import type { Logger } from '../lib/logger.js';
 import { redisConnectionOptions } from './connection.js';
 import {
+  SCRIPT_SYNTHESIS_QUEUE,
+  type ScriptSynthesisJobData,
+  type ScriptSynthesisJobResult,
+} from './jobs/script-synthesis.js';
+import {
   SCRIPT_PARSING_QUEUE,
   type ScriptParsingJobData,
   type ScriptParsingJobResult,
@@ -39,10 +44,29 @@ export function createQueueRegistry(logger: Logger) {
     logger.warn('script-parsing queue error', error.message);
   });
 
+  const scriptSynthesis = new Queue<ScriptSynthesisJobData, ScriptSynthesisJobResult>(
+    SCRIPT_SYNTHESIS_QUEUE,
+    {
+      connection: redisConnectionOptions(),
+      skipWaitingForReady: true,
+      defaultJobOptions: {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 10_000 },
+        removeOnComplete: { age: 60 * 60, count: 100 },
+        removeOnFail: false,
+      },
+    },
+  );
+
+  scriptSynthesis.on('error', (error: Error) => {
+    logger.warn('script-synthesis queue error', error.message);
+  });
+
   return {
     scriptParsing,
+    scriptSynthesis,
     async close(): Promise<void> {
-      await scriptParsing.close();
+      await Promise.all([scriptParsing.close(), scriptSynthesis.close()]);
     },
   };
 }

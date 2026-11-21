@@ -31,6 +31,7 @@ import { TtsServiceError } from '../../src/services/tts.client.js';
 import {
   createFakeClock,
   createFakeExtractionQueue,
+  createFakeAudioStore,
   createFakeSpeech,
   createFakeSynthesisQueue,
   createFakeVoiceCatalog,
@@ -93,6 +94,7 @@ function createFlow(budget = BUDGET) {
   const voices = createFakeVoiceCatalog();
   const clock = createFakeClock();
   const speech = createFakeSpeech();
+  const audioStore = createFakeAudioStore();
   const synthesis = createFakeSynthesisQueue();
   const usage = createPostgresUsageLedger({ db: db(), clock, monthlyBudget: budget });
 
@@ -102,6 +104,7 @@ function createFlow(budget = BUDGET) {
     sourceFiles,
     voices,
     speech,
+    audioStore,
     usage,
     speechAccounts: globalSpeechAccountResolver,
     synthesisQueue: synthesis,
@@ -109,7 +112,7 @@ function createFlow(budget = BUDGET) {
     logger: silentLogger,
   });
 
-  return { flow, extraction, sourceFiles, voices, clock, speech, synthesis, usage };
+  return { flow, extraction, sourceFiles, voices, clock, speech, audioStore, synthesis, usage };
 }
 
 /** An editor of their own personal workspace. */
@@ -1020,6 +1023,63 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
       });
     });
 
+    describe('readLineAudio', () => {
+      it('serves the stored audio of an up-to-date line to any member', async () => {
+        const { flow, actor, script, lineId, audioStore } = await castScript();
+        const member = await createMemberOf(actor);
+        audioStore.files.set('a'.repeat(32), Buffer.from('RIFF-wav'));
+        await db()
+          .update(lines)
+          .set({ audioState: 'up_to_date', audioKey: 'a'.repeat(32) })
+          .where(eq(lines.id, lineId));
+
+        expect((await flow.readLineAudio(member, script.id, lineId)).toString()).toBe('RIFF-wav');
+      });
+
+      it('answers not found for a line whose audio is missing or stale', async () => {
+        const { flow, actor, script, lineId, audioStore } = await castScript();
+        audioStore.files.set('b'.repeat(32), Buffer.from('RIFF'));
+
+        await expect(flow.readLineAudio(actor, script.id, lineId)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+
+        await db()
+          .update(lines)
+          .set({ audioState: 'stale', audioKey: 'b'.repeat(32) })
+          .where(eq(lines.id, lineId));
+        await expect(flow.readLineAudio(actor, script.id, lineId)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+      });
+
+      it('answers not found when the store lost the file, or the line is in another script', async () => {
+        const { flow, actor, script, lineId } = await castScript();
+        await db()
+          .update(lines)
+          .set({ audioState: 'up_to_date', audioKey: 'c'.repeat(32) })
+          .where(eq(lines.id, lineId));
+
+        await expect(flow.readLineAudio(actor, script.id, lineId)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+
+        const other = await castScript();
+        await expect(
+          other.flow.readLineAudio(other.actor, other.script.id, lineId),
+        ).rejects.toBeInstanceOf(NotFoundError);
+      });
+
+      it('is refused outside the workspace', async () => {
+        const { flow, script, lineId } = await castScript();
+        const stranger = await createActor();
+
+        await expect(flow.readLineAudio(stranger, script.id, lineId)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+      });
+    });
+
     describe('previewVoice', () => {
       it('counts what Azure billed against the budget', async () => {
         const { flow, actor, script, speech, usage } = await castScript();
@@ -1088,7 +1148,7 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
         const { flow, actor, script, lineId } = await castScript();
         await flow.submitForSynthesis(actor, script.id, 'in_review');
         const run = await currentRun(script.id);
-        await flow.onSynthesisProgress(run, lineId, 12);
+        await flow.onSynthesisProgress(run, lineId, 12, 'key');
         await flow.onSynthesisCompleted(run);
 
         await expect(flow.submitForSynthesis(actor, script.id, 'ready')).rejects.toBeInstanceOf(
@@ -1159,7 +1219,7 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
         const run = await currentRun(script.id);
 
         expect(await flow.isSynthesisRunCurrent(run)).toBe(true);
-        await flow.onSynthesisProgress(run, lineId, 14);
+        await flow.onSynthesisProgress(run, lineId, 14, 'key');
 
         const [line] = await db().select().from(lines).where(eq(lines.id, lineId));
         expect(line?.audioState).toBe('up_to_date');
@@ -1200,7 +1260,10 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
 
         expect(stopped.script.stage).toBe('in_review');
         expect(await flow.isSynthesisRunCurrent(run)).toBe(false);
-        expect(await flow.onSynthesisProgress(run, lineId, 12)).toEqual({ kind: 'stale', run });
+        expect(await flow.onSynthesisProgress(run, lineId, 12, 'key')).toEqual({
+          kind: 'stale',
+          run,
+        });
         expect(await flow.onSynthesisCompleted(run)).toEqual({ kind: 'stale', run });
         expect(await flow.onSynthesisPaused(run, 'budget')).toEqual({ kind: 'stale', run });
         const [line] = await db().select().from(lines).where(eq(lines.id, lineId));
@@ -1211,7 +1274,7 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
         const { flow, actor, script, lineId } = await castScript();
         await flow.submitForSynthesis(actor, script.id, 'in_review');
         const run = await currentRun(script.id);
-        await flow.onSynthesisProgress(run, lineId, 12);
+        await flow.onSynthesisProgress(run, lineId, 12, 'key');
         await flow.onSynthesisPaused(run, 'budget');
 
         await flow.stopSynthesis(actor, script.id, 'paused_budget');

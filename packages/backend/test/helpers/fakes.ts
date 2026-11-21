@@ -10,6 +10,7 @@ import type {
   ExtractionQueue,
   RunRef,
 } from '../../src/ports/extraction-queue.js';
+import type { AudioStore } from '../../src/ports/audio-store.js';
 import { SpeechError, type PreviewSpeech, type SpeechPort } from '../../src/ports/speech.js';
 import type { SynthesisEnqueueOutcome, SynthesisQueue } from '../../src/ports/synthesis-queue.js';
 import type { VoiceCatalog } from '../../src/ports/voice-catalog.js';
@@ -198,6 +199,32 @@ export interface FakeSpeech extends SpeechPort {
   /** Characters the next preview is billed, instead of the text's length. */
   billNext(characters: number): void;
   failNext(kind: 'busy' | 'unavailable' | 'failed'): void;
+}
+
+/** An audio store over a map, with the keys it is asked to prune. */
+export interface FakeAudioStore extends AudioStore {
+  files: Map<string, Buffer>;
+}
+
+export function createFakeAudioStore(): FakeAudioStore {
+  const files = new Map<string, Buffer>();
+
+  return {
+    files,
+    async read(key) {
+      return files.get(key) ?? null;
+    },
+    async prune(keep) {
+      let removed = 0;
+      for (const key of [...files.keys()]) {
+        if (!keep.includes(key)) {
+          files.delete(key);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
+  };
 }
 
 export function createFakeSpeech(): FakeSpeech {

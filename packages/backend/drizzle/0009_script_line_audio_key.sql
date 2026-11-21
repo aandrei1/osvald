@@ -1,0 +1,1 @@
+ALTER TABLE "lines" ADD COLUMN "audio_key" text;

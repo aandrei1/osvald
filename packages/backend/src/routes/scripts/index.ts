@@ -222,6 +222,31 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
     },
   );
 
+  app.get(
+    '/:id/lines/:lineId/audio',
+    {
+      schema: {
+        tags: ['scripts'],
+        summary: 'The stored audio of a line',
+        description:
+          'Any member. Returns WAV for a line whose audio is up to date; 404 for a line without stored audio (or one whose audio went stale), which the rehearsal reads with an offline voice.',
+        security: [{ bearerAuth: [] }],
+        params: lineParamsSchema,
+        // No `response` schemas: a success is audio.
+        produces: ['audio/wav', 'application/json'],
+      },
+    },
+    async (request, reply) => {
+      const audio = await app.scriptFlow.readLineAudio(
+        { userId: request.user.sub },
+        request.params.id,
+        request.params.lineId,
+      );
+      // `no-cache`: the same line gets other audio when its text or voice changes.
+      return reply.type('audio/wav').header('cache-control', 'private, no-cache').send(audio);
+    },
+  );
+
   app.patch(
     '/:id/lines/:lineId',
     {

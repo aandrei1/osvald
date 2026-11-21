@@ -24,6 +24,7 @@ import { scripts, type ScriptRow } from '../db/schema/scripts.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import type { Logger } from '../lib/logger.js';
 import type { ParsedScript } from '../parsing/script-parser.js';
+import type { AudioStore } from '../ports/audio-store.js';
 import type { Clock } from '../ports/clock.js';
 import type { ExtractionQueue, RunRef } from '../ports/extraction-queue.js';
 import type { SourceFileStore } from '../ports/source-file-store.js';
@@ -34,6 +35,10 @@ import type { UsageLedger } from '../ports/usage-ledger.js';
 import type { VoiceCatalog } from '../ports/voice-catalog.js';
 import {
   countPendingSynthesis,
+  findLineAudio,
+  listAudioKeys,
+  nextPendingSynthesisLine,
+  type PendingSynthesisLine,
   countRevisedLines,
   insertScript,
   mapScriptRow,
@@ -122,6 +127,8 @@ export interface ScriptProductionFlowDeps {
   voices: VoiceCatalog;
   /** Azure speech: stored lines and previews. */
   speech: SpeechPort;
+  /** The stored audio of lines, which rehearsals play. */
+  audioStore: AudioStore;
   /** Counts what speech has spent of the month's budget. */
   usage: UsageLedger;
   /** Which account a workspace's speech is billed to. */
@@ -171,6 +178,7 @@ export class ScriptProductionFlow {
   private readonly sourceFiles: SourceFileStore;
   private readonly voices: VoiceCatalog;
   private readonly speech: SpeechPort;
+  private readonly audioStore: AudioStore;
   private readonly usage: UsageLedger;
   private readonly speechAccounts: SpeechAccountResolver;
   private readonly synthesisQueue: SynthesisQueue;
@@ -184,6 +192,7 @@ export class ScriptProductionFlow {
     this.sourceFiles = deps.sourceFiles;
     this.voices = deps.voices;
     this.speech = deps.speech;
+    this.audioStore = deps.audioStore;
     this.usage = deps.usage;
     this.speechAccounts = deps.speechAccounts;
     this.synthesisQueue = deps.synthesisQueue;
@@ -357,6 +366,29 @@ export class ScriptProductionFlow {
     });
 
     return { kind: 'character_updated', character };
+  }
+
+  /**
+   * The stored audio of a line, for the rehearsal to play. Any member may read it.
+   * Only up-to-date audio is served: a stale line is read with an offline voice,
+   * and the stored file under its old key no longer matches the text.
+   */
+  async readLineAudio(actor: Actor, scriptId: string, lineId: string): Promise<Buffer> {
+    await this.authorize(actor, scriptId, 'script:read');
+
+    const stored = await findLineAudio(this.db, scriptId, lineId);
+    if (stored === null) {
+      throw new NotFoundError('Line', lineId);
+    }
+    if (stored.audioState !== 'up_to_date' || stored.audioKey === null) {
+      throw new NotFoundError('Audio of line', lineId);
+    }
+
+    const audio = await this.audioStore.read(stored.audioKey);
+    if (audio === null) {
+      throw new NotFoundError('Audio of line', lineId);
+    }
+    return audio;
   }
 
   /** What generating the missing and stale audio would spend, against what is left this month. */
@@ -551,6 +583,35 @@ export class ScriptProductionFlow {
   }
 
   /**
+   * What the synthesis job renders next, with the account to bill, or `null`
+   * when the run is no longer current or nothing is left (`remainingLines` 0).
+   */
+  async nextSynthesisLine(run: RunRef): Promise<{
+    line: PendingSynthesisLine | null;
+    remainingLines: number;
+    accountId: string;
+  } | null> {
+    const [row] = await this.db
+      .select({ stage: scripts.stage, workspaceId: scripts.workspaceId })
+      .from(scripts)
+      .where(and(eq(scripts.id, run.scriptId), eq(scripts.runId, run.runId)));
+
+    if (row === undefined || row.stage !== 'synthesizing') {
+      return null;
+    }
+
+    return {
+      ...(await nextPendingSynthesisLine(this.db, run.scriptId)),
+      accountId: await this.speechAccounts.accountFor(row.workspaceId),
+    };
+  }
+
+  /** The keys of all stored audio still in use; the prune job keeps exactly these. */
+  audioKeysInUse(): Promise<string[]> {
+    return listAudioKeys(this.db);
+  }
+
+  /**
    * One line's audio is in the store. Marks it `up_to_date` and adds what
    * Azure billed to the line's running total.
    */
@@ -558,6 +619,7 @@ export class ScriptProductionFlow {
     run: RunRef,
     lineId: string,
     billedCharacters: number,
+    audioKey: string,
   ): Promise<{ kind: 'line_synthesized' } | StaleReaction> {
     return this.db.transaction(async (tx) => {
       // The lock makes progress and a stop (or a new run) take turns.
@@ -580,6 +642,7 @@ export class ScriptProductionFlow {
         .update(lines)
         .set({
           audioState: 'up_to_date',
+          audioKey,
           synthesizedCharacters: sql`${lines.synthesizedCharacters} + ${billedCharacters}`,
           updatedAt: this.clock.now(),
         })

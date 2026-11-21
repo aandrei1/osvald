@@ -64,6 +64,13 @@
       "when": 1794876687632,
       "tag": "0008_script_line_synthesized_characters",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794911580114,
+      "tag": "0009_script_line_audio_key",
+      "breakpoints": true
     }
   ]
 }

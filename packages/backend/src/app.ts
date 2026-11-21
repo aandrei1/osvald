@@ -16,9 +16,9 @@ import { createBullmqExtractionQueue } from './adapters/bullmq-extraction-queue.
 import { createLocalSourceFileStore } from './adapters/local-source-file-store.js';
 import { createSmtpEmailSender } from './adapters/smtp-email-sender.js';
 import { createPostgresUsageLedger } from './adapters/postgres-usage-ledger.js';
-import { pendingSynthesisQueue } from './adapters/pending-synthesis-queue.js';
+import { createBullmqSynthesisQueue } from './adapters/bullmq-synthesis-queue.js';
 import { globalSpeechAccountResolver } from './adapters/global-speech-account-resolver.js';
-import { createTtsSpeech } from './adapters/tts-speech.js';
+import { createTtsAudioStore, createTtsSpeech } from './adapters/tts-speech.js';
 import { createTtsVoiceCatalog } from './adapters/tts-voice-catalog.js';
 import { corsOrigins, env } from './config/env.js';
 import { createDatabase, type Database } from './db/client.js';
@@ -32,6 +32,7 @@ import { systemClock, type Clock } from './ports/clock.js';
 import type { EmailSender } from './ports/email-sender.js';
 import type { ExtractionQueue } from './ports/extraction-queue.js';
 import type { SourceFileStore } from './ports/source-file-store.js';
+import type { AudioStore } from './ports/audio-store.js';
 import type { SpeechAccountResolver } from './ports/speech-account.js';
 import type { SpeechPort } from './ports/speech.js';
 import type { SynthesisQueue } from './ports/synthesis-queue.js';
@@ -61,6 +62,7 @@ export interface BuildAppOptions {
   voices?: VoiceCatalog;
   /** Azure speech, its monthly counter and its account; default to the TTS service and Postgres. */
   speech?: SpeechPort;
+  audioStore?: AudioStore;
   usage?: UsageLedger;
   speechAccounts?: SpeechAccountResolver;
   synthesisQueue?: SynthesisQueue;
@@ -153,6 +155,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       sourceFiles: options.sourceFiles ?? createLocalSourceFileStore(app.log),
       voices: options.voices ?? createTtsVoiceCatalog(ttsClient),
       speech: options.speech ?? createTtsSpeech(ttsClient),
+      audioStore: options.audioStore ?? createTtsAudioStore(ttsClient),
       usage:
         options.usage ??
         createPostgresUsageLedger({
@@ -161,7 +164,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           monthlyBudget: env.SPEECH_MONTHLY_BUDGET,
         }),
       speechAccounts: options.speechAccounts ?? globalSpeechAccountResolver,
-      synthesisQueue: options.synthesisQueue ?? pendingSynthesisQueue,
+      synthesisQueue: options.synthesisQueue ?? createBullmqSynthesisQueue(queues.scriptSynthesis),
       clock: options.clock ?? systemClock,
       logger: app.log,
     }),

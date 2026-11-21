@@ -36,6 +36,8 @@ export const lines = pgTable(
     audioState: audioStateEnum('audio_state').notNull().default('none'),
     /** Azure characters billed so far for this line's audio, across regenerations. */
     synthesizedCharacters: integer('synthesized_characters').notNull().default(0),
+    /** Where the TTS store keeps the line's Azure audio; `null` until it is generated. */
+    audioKey: text('audio_key'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
