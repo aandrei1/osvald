@@ -1,6 +1,6 @@
 # Plan: fluxul de producție al unui script (`ScriptProductionFlow`)
 
-Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1–4.5 făcute**, urmează **4.6**.
+Stare: **Etapele 0, 1, 2 și 3 făcute** (2026-11-03, Etapa 3 la 2026-11-04). **Etapa 4** în lucru (spartă în pași pe 2026-11-17): **4.1–4.7 făcute**, urmează **4.8**.
 Decis cu Andrei pe 2026-11-03. Orice abatere de la deciziile de mai jos se discută înainte de implementare.
 
 ## De ce
@@ -375,6 +375,20 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - trece în `paused_budget` când bugetul nu mai ajunge și se oprește la `stopSynthesis`;
 - teste cu Azure simulat: oprire la mijloc, buget epuizat la mijloc, reluare, replici deja stocate fără caractere consumate.
 
+**Făcut 2026-11-17.** Cod în `queue/jobs/script-synthesis.ts` (jobul), `adapters/bullmq-synthesis-queue.ts` (coada `script-synthesis`, înlocuiește `pendingSynthesisQueue`, șters) și `queue/jobs/audio-prune.ts`; 8 teste noi pe Postgres real (`script-synthesis-job.test.ts`), 254 verzi în backend. Detalii și abateri:
+
+- **Jobul nu ține stare:** la fiecare pas cere fluxului următoarea replică în ordinea lecturii (`nextSynthesisLine`, același filtru ca estimarea; `null` dacă rularea nu mai e curentă). O reîncercare sau o re-punere în coadă de către recuperare continuă de unde e baza de date, iar o replică deja în store costă 0 caractere.
+- **Pe replică:** rezervă caracterele (code points), la refuz `onSynthesisPaused('budget')`; `store` cu așteptare la `busy` (`Retry-After`, maximum 30 s, până la 5 reîncercări); la altă eroare eliberează rezervarea și aruncă; la succes `settle` la caracterele facturate, apoi `onSynthesisProgress`.
+- **Eșec:** `onSynthesisFailed` doar la ultima încercare BullMQ (3, backoff 10 s), deci scriptul rămâne `synthesizing` cât timp se reîncearcă.
+- **Progres și durată estimată:** `job.updateProgress({doneLines, remainingLines, billedCharacters, etaSeconds})`, cu ETA din ritmul real al încercării curente. **Atenție pentru 4.7:** progresul trăiește în Redis, iar API-ul nu îl expune încă. Fie îl citim din job, fie derivăm numărul de replici rămase din baza de date, iar ETA se calculează în frontend.
+- **Migrarea `0009`:** `lines.audio_key` (cheia din store), setată de `onSynthesisProgress` (parametru nou, obligatoriu). Fără ea nu aveam ce lista la `prune`.
+- **Prune:** job periodic (`AUDIO_PRUNE_INTERVAL_MS`, implicit 6 h) care trimite `audioKeysInUse()` la `POST /store/prune`. Cheia veche a unei replici regenerate iese din listă, deci se curăță.
+- **Worker:** `worker.ts` pornește acum patru workeri (parsare, generare, recuperare, prune); `SCRIPT_SYNTHESIS_CONCURRENCY` (implicit 2).
+- **Providerul `azure` rămâne dezactivat în `TTS_PROVIDERS`** până la 4.8, când îl activăm pentru testul cu cheia reală.
+- **Neacoperit:** adaptorul BullMQ al cozii de generare (ca la extracție, fără Redis în teste).
+
+**De făcut de Andrei:** `pnpm db:migrate` (migrarea `0009`) și reconstruirea imaginii `worker`.
+
 #### 4.7 Frontend
 
 - dialog de submit cu estimarea („X caractere, Y% din cota rămasă”);
@@ -382,6 +396,19 @@ Spartă în pași pe 2026-11-17. După fiecare pas aplicația merge, iar testele
 - „N replici de regenerat” în `ready`;
 - repetiția redă audio-ul stocat și citește cu vocile offline replicile fără audio, cu un indicator vizibil;
 - starea în store-uri Pinia, redarea în spatele interfeței audio existente.
+
+**Făcut 2026-11-17.** 258 de teste verzi în backend (4 noi) și 148 în frontend (~25 noi), typecheck, lint și Prettier curate. Detalii și abateri:
+
+- **Abatere: o rută nouă în backend.** `GET /scripts/:id/lines/:lineId/audio` (orice membru, `script:read`) servește WAV-ul stocat, doar pentru replici `up_to_date` (altfel 404). Fără ea repetiția nu avea de unde să redea audio-ul, fiindcă `/tts/speak` refuză vocile `azure:`. Fluxul a primit portul `AudioStore` (`readLineAudio`), cablat în `app.ts` și `worker.ts`. Răspunsul are `cache-control: private, no-cache`, fiindcă aceeași replică primește alt audio când i se schimbă textul sau vocea. **Neacoperit:** ruta prin HTTP (e acoperită metoda din flux).
+- **Progresul nu vine din Redis.** Detaliul scriptului are deja `audioState` pe fiecare replică și vocea fiecărui rol, deci replicile rămase se numără în frontend (`linesNeedingAudio`, `lib/synthesis.ts`). Pollingul existent (`watchParsing`, care urmărește și `synthesizing`) le renumără la fiecare 1,5 s; ETA vine din ritmul observat de la prima vedere a rulării, deci se stabilizează după câteva replici. Fără endpoint de progres, fără `job.updateProgress` citit. Limita pollingului pentru sinteză e 60 de minute, nu 10.
+- **Dialogul de submit** (`ScriptDetailPage`): estimarea din `synthesis-estimate` („N replici, X caractere: Y% din cele rămase luna aceasta”) și avertisment când nu încape în buget. Doar editorul (`script:synthesize`) vede butoanele.
+- **Panouri pe pagina scriptului:** `synthesizing` (bară de progres, replici făcute din total, durata rămasă, Stop), `paused_budget` (mesaj, Resume, Stop), iar în `in_review` și `ready` „N replici fără audio” / „N de regenerat” cu butonul Generate. Membrii văd panoul, fără butoane. Erorile comenzilor (inclusiv mesajul de la 409) apar acum și pe pagina scriptului, nu doar când scriptul lipsește.
+- **Repetiția:** `voiceForLine` întoarce acum și `stored` (de unde se redă) și `isOfflineFallback`. O replică cu voce Azure și audio `up_to_date` se redă din store; una fără audio sau `stale` se citește cu vocea offline a rolului (aleasă după gen, doar din vocile offline: `offlineVoicesForAzureRoles`). Indicatori: mențiunea „offline voice — no audio generated” pe replică și o notă „N replici sunt citite cu o voce offline” sub antet.
+- **Vocile Azure ies din toate listele de alegere locale** (`offlineVoices` în store): selectorul de voci, distribuirea automată și schimbarea de gen folosesc doar vocile offline, fiindcă o voce Azure aleasă de mână ar fi dat 400 la `/tts/speak`.
+- **Interfața audio:** `SpeakRequest.stored` (opțional); doar `RemoteSpeechService` îl folosește. Un 404 pe audio-ul stocat (replică revizuită după încărcarea ecranului) citește replica local, **fără** să marcheze serverul ca picat. Motorul local nu primește niciodată un id de voce `azure:`.
+- **Neacoperit de teste:** componentele Vue (panourile, dialogul) și redarea efectivă a unui WAV stocat; se verifică manual la 4.8.
+
+**De făcut de Andrei:** reconstruiește imaginea `backend` (ruta nouă). Pentru încercarea manuală trebuie activat providerul `azure` în `TTS_PROVIDERS` (4.8).
 
 #### 4.8 Test manual cu cheia reală
 
