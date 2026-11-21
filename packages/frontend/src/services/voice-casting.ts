@@ -1,6 +1,7 @@
 import {
   detectLanguage,
   detectLanguageOfLines,
+  isMeteredVoice,
   type Character,
   type Line,
   type SceneWithLines,
@@ -56,29 +57,100 @@ export function languageOf(line: Line, scriptLanguage: SupportedLanguage): Suppo
 export interface VoicingContext {
   /** Language the script is being rehearsed in. */
   scriptLanguage: SupportedLanguage;
-  /** Every voice the engine offers. */
+  /** The script the lines belong to, to point at their stored audio. */
+  scriptId: string;
+  /** The offline voices, which speak any line; Azure voices only play stored audio. */
   voices: SpeechVoice[];
   /** The voice chosen for each character, when there is one. */
   voiceByCharacterId: Record<string, string>;
+  /** The offline voice that reads an Azure-voiced role's lines that have no stored audio. */
+  offlineVoiceByCharacterId: Record<string, string>;
 }
 
-/** The voice and BCP-47 tag to speak `line` with. */
-export function voiceForLine(
-  line: Line,
-  context: VoicingContext,
-): { voiceId: string | null; lang: string } {
+/** Where the stored audio of a line is served from. */
+export interface StoredAudioRef {
+  scriptId: string;
+  lineId: string;
+}
+
+export interface LineVoicing {
+  voiceId: string | null;
+  lang: string;
+  /** Set when the line plays stored Azure audio instead of being synthesised. */
+  stored: StoredAudioRef | null;
+  /**
+   * True when the role has an Azure voice but this line has no up-to-date audio
+   * for it, so an offline voice reads it. The rehearsal shows this, because the
+   * line then sounds different from its generated neighbours.
+   */
+  isOfflineFallback: boolean;
+}
+
+/** The voice, BCP-47 tag and audio source to speak `line` with. */
+export function voiceForLine(line: Line, context: VoicingContext): LineVoicing {
   const lineLanguage = languageOf(line, context.scriptLanguage);
+  const lang = speechTagFor(lineLanguage);
   const assigned =
     line.characterId === null ? undefined : context.voiceByCharacterId[line.characterId];
 
   // The character's voice only applies while the line is in the language it was
   // chosen for; otherwise fall back to any voice for the line's language.
-  const voiceId =
-    lineLanguage === context.scriptLanguage && assigned !== undefined
-      ? assigned
-      : (pickVoiceForLanguage(context.voices, lineLanguage)?.id ?? null);
+  if (lineLanguage !== context.scriptLanguage || assigned === undefined) {
+    return {
+      voiceId: pickVoiceForLanguage(context.voices, lineLanguage)?.id ?? null,
+      lang,
+      stored: null,
+      isOfflineFallback: false,
+    };
+  }
 
-  return { voiceId, lang: speechTagFor(lineLanguage) };
+  if (!isMeteredVoice(assigned)) {
+    return { voiceId: assigned, lang, stored: null, isOfflineFallback: false };
+  }
+
+  // An Azure voice only exists as stored audio. A line without up-to-date audio
+  // (not generated yet, stale, or the run paused) is read offline instead.
+  if (line.audioState === 'up_to_date') {
+    return {
+      voiceId: assigned,
+      lang,
+      stored: { scriptId: context.scriptId, lineId: line.id },
+      isOfflineFallback: false,
+    };
+  }
+
+  const offline =
+    line.characterId === null ? undefined : context.offlineVoiceByCharacterId[line.characterId];
+
+  return {
+    voiceId: offline ?? pickVoiceForLanguage(context.voices, lineLanguage)?.id ?? null,
+    lang,
+    stored: null,
+    isOfflineFallback: true,
+  };
+}
+
+/**
+ * The offline voice for each role cast with an Azure voice, for its lines that
+ * have no audio yet. Chosen by gender like any other casting, from the offline
+ * voices only, so the fallback never lands on a voice that cannot speak live.
+ */
+export function offlineVoicesForAzureRoles(
+  characters: readonly Character[],
+  voices: SpeechVoice[],
+  language: SupportedLanguage,
+  voiceByCharacterId: Record<string, string>,
+): Record<string, string> {
+  const azureRoles = characters.filter((character) => {
+    const voiceId = voiceByCharacterId[character.id];
+    return voiceId !== undefined && isMeteredVoice(voiceId);
+  });
+
+  const offlineChoices = Object.fromEntries(
+    Object.entries(voiceByCharacterId).filter(([, voiceId]) => !isMeteredVoice(voiceId)),
+  );
+
+  return assignVoices(azureRoles, voices, language, offlineChoices);
 }
 
 /**

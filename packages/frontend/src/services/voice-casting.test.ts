@@ -7,6 +7,7 @@ import {
   detectScriptLanguage,
   LANGUAGE_SAMPLE_LINES,
   languageOf,
+  offlineVoicesForAzureRoles,
   voiceForLine,
   voicesCastByEditor,
 } from './voice-casting';
@@ -125,9 +126,14 @@ describe('voiceForLine', () => {
 
   const context = {
     scriptLanguage: 'ro' as const,
+    scriptId: 'script-1',
     voices,
     voiceByCharacterId: { harpagon: 'ro:mihai' },
+    offlineVoiceByCharacterId: {},
   };
+
+  /** What a line with no stored audio and an offline voice looks like. */
+  const offline = { stored: null, isOfflineFallback: false };
 
   it('uses the voice assigned to the character', () => {
     const result = voiceForLine(
@@ -135,13 +141,13 @@ describe('voiceForLine', () => {
       context,
     );
 
-    expect(result).toEqual({ voiceId: 'ro:mihai', lang: 'ro-RO' });
+    expect(result).toEqual({ voiceId: 'ro:mihai', lang: 'ro-RO', ...offline });
   });
 
   it('picks the default voice when the character has none', () => {
     const result = voiceForLine(line({ characterId: 'elise', text: 'Nu știu.' }), context);
 
-    expect(result).toEqual({ voiceId: 'ro:amy', lang: 'ro-RO' });
+    expect(result).toEqual({ voiceId: 'ro:amy', lang: 'ro-RO', ...offline });
   });
 
   it('ignores a character voice when the line is in another language', () => {
@@ -150,7 +156,7 @@ describe('voiceForLine', () => {
       context,
     );
 
-    expect(result).toEqual({ voiceId: 'en:one', lang: 'en-US' });
+    expect(result).toEqual({ voiceId: 'en:one', lang: 'en-US', ...offline });
   });
 
   it('tags a direction with the script language', () => {
@@ -159,7 +165,7 @@ describe('voiceForLine', () => {
       context,
     );
 
-    expect(result).toEqual({ voiceId: 'ro:amy', lang: 'ro-RO' });
+    expect(result).toEqual({ voiceId: 'ro:amy', lang: 'ro-RO', ...offline });
   });
 
   it('reports no voice when the language has none', () => {
@@ -168,7 +174,100 @@ describe('voiceForLine', () => {
       voices: [voice('en:one', 'en-US')],
     });
 
-    expect(result).toEqual({ voiceId: null, lang: 'ro-RO' });
+    expect(result).toEqual({ voiceId: null, lang: 'ro-RO', ...offline });
+  });
+});
+
+describe('voiceForLine with Azure voices', () => {
+  const alina = 'azure:ro-RO-AlinaNeural';
+  const voices = [voice('ro:mihai', 'ro-RO'), voice('ro:amy', 'ro-RO', true)];
+
+  const context = {
+    scriptLanguage: 'ro' as const,
+    scriptId: 'script-1',
+    voices,
+    voiceByCharacterId: { abigail: alina },
+    offlineVoiceByCharacterId: { abigail: 'ro:amy' },
+  };
+
+  it('plays the stored audio of a line whose audio is up to date', () => {
+    const result = voiceForLine(
+      line({
+        id: 'l7',
+        characterId: 'abigail',
+        text: 'Nu știu ce să fac.',
+        audioState: 'up_to_date',
+      }),
+      context,
+    );
+
+    expect(result).toEqual({
+      voiceId: alina,
+      lang: 'ro-RO',
+      stored: { scriptId: 'script-1', lineId: 'l7' },
+      isOfflineFallback: false,
+    });
+  });
+
+  it.each(['none', 'stale'] as const)(
+    "reads a line whose audio is %s with the role's offline voice, and says so",
+    (audioState) => {
+      const result = voiceForLine(
+        line({ characterId: 'abigail', text: 'Nu știu ce să fac.', audioState }),
+        context,
+      );
+
+      expect(result).toEqual({
+        voiceId: 'ro:amy',
+        lang: 'ro-RO',
+        stored: null,
+        isOfflineFallback: true,
+      });
+    },
+  );
+
+  it('falls back to any voice of the language when the role has no offline voice yet', () => {
+    const result = voiceForLine(line({ characterId: 'abigail', text: 'Nu știu ce să fac.' }), {
+      ...context,
+      offlineVoiceByCharacterId: {},
+    });
+
+    expect(result.voiceId).toBe('ro:amy');
+    expect(result.isOfflineFallback).toBe(true);
+  });
+
+  it('is not a fallback for a role with an offline voice', () => {
+    const result = voiceForLine(line({ characterId: 'harpagon', text: 'Nu știu ce să fac.' }), {
+      ...context,
+      voiceByCharacterId: { harpagon: 'ro:mihai' },
+    });
+
+    expect(result).toMatchObject({ voiceId: 'ro:mihai', stored: null, isOfflineFallback: false });
+  });
+});
+
+describe('offlineVoicesForAzureRoles', () => {
+  const alina = 'azure:ro-RO-AlinaNeural';
+  const voices = [
+    voice('ro:mihai', 'ro-RO', false, 'male'),
+    voice('ro:amy', 'ro-RO', false, 'female'),
+  ];
+
+  it('casts only the Azure roles, by gender, from the offline voices', () => {
+    const result = offlineVoicesForAzureRoles(
+      [character('abigail', 'female'), character('proctor', 'male'), character('mary', 'female')],
+      voices,
+      'ro',
+      { abigail: alina, proctor: alina, mary: 'ro:amy' },
+    );
+
+    expect(result).toEqual({ abigail: 'ro:amy', proctor: 'ro:mihai' });
+  });
+
+  it('is empty when no role has an Azure voice', () => {
+    expect(
+      offlineVoicesForAzureRoles([character('mary', 'female')], voices, 'ro', { mary: 'ro:amy' }),
+    ).toEqual({});
   });
 });
 

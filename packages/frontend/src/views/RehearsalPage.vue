@@ -157,7 +157,7 @@ const pickableVoices = computed(() => {
   const matching = new Set(rehearsal.voicesForCurrentLanguage.map((voice) => voice.id));
   return [
     ...rehearsal.voicesForCurrentLanguage,
-    ...rehearsal.voices.filter((voice) => !matching.has(voice.id)),
+    ...rehearsal.offlineVoices.filter((voice) => !matching.has(voice.id)),
   ];
 });
 
@@ -305,6 +305,20 @@ const scenePosition = computed(() =>
           </p>
         </ion-text>
 
+        <!--
+          A role cast with an Azure voice only sounds like itself on lines whose
+          audio was generated. The others are read by an offline voice, which
+          sounds different, so say so instead of letting it pass for the cast voice.
+        -->
+        <ion-text v-if="rehearsal.offlineLineIds.size > 0" color="medium">
+          <p class="pad">
+            {{ rehearsal.offlineLineIds.size }}
+            {{ rehearsal.offlineLineIds.size === 1 ? 'line has' : 'lines have' }} no generated audio
+            yet and {{ rehearsal.offlineLineIds.size === 1 ? 'is' : 'are' }} read with an offline
+            voice.
+          </p>
+        </ion-text>
+
         <ion-text v-if="rehearsal.error !== null" color="danger">
           <p class="pad">{{ rehearsal.error }}</p>
         </ion-text>
@@ -321,6 +335,7 @@ const scenePosition = computed(() =>
                 : (rehearsal.characterNamesById[line.characterId] ?? null)
             "
             :is-current="index === rehearsal.lineIndex"
+            :is-offline="rehearsal.offlineLineIds.has(line.id)"
             :is-mine="line.characterId === rehearsal.myCharacterId && line.type === 'dialogue'"
             :is-hidden="
               rehearsal.hideMyLines &&
@@ -487,7 +502,7 @@ const scenePosition = computed(() =>
           </p>
         </ion-text>
 
-        <ion-note v-if="rehearsal.voices.length === 0" class="pad">
+        <ion-note v-if="rehearsal.offlineVoices.length === 0" class="pad">
           No speech voices were reported by this platform.
         </ion-note>
 

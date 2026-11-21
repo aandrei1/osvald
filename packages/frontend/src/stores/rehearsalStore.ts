@@ -1,4 +1,5 @@
 import {
+  isMeteredVoice,
   type Character,
   type Gender,
   type Line,
@@ -15,13 +16,16 @@ import {
   assignVoices,
   getSpeechService,
   voicesForLanguage,
+  type SpeakRequest,
   type SpeechVoice,
 } from '@/services/speech';
 import {
   assignVoicesForNewCharacters,
   detectScriptLanguage,
+  offlineVoicesForAzureRoles,
   voiceForLine,
   voicesCastByEditor,
+  type LineVoicing,
 } from '@/services/voice-casting';
 import { useScriptStore } from '@/stores/scriptStore';
 
@@ -221,8 +225,17 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     () => languageOverride.value ?? detectedLanguage.value,
   );
 
+  /**
+   * The voices that can speak any text: everything but Azure's, which exist only
+   * as audio generated ahead of time. Casting, the picker and the fallback for
+   * lines without audio all draw from this list.
+   */
+  const offlineVoices = computed(() => voices.value.filter((voice) => !isMeteredVoice(voice.id)));
+
   /** Voices this platform has for the current language. Often empty for `ro`. */
-  const voicesForCurrentLanguage = computed(() => voicesForLanguage(voices.value, language.value));
+  const voicesForCurrentLanguage = computed(() =>
+    voicesForLanguage(offlineVoices.value, language.value),
+  );
 
   /**
    * True when the engine has nothing for the current language.
@@ -232,7 +245,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
    * and the fix is outside the app (install a voice / use another browser).
    */
   const isMissingVoiceForLanguage = computed(
-    () => voices.value.length > 0 && voicesForCurrentLanguage.value.length === 0,
+    () => offlineVoices.value.length > 0 && voicesForCurrentLanguage.value.length === 0,
   );
 
   /** Records whether the engine is currently falling back to local voices. */
@@ -240,14 +253,53 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     isSpeechDegraded.value = speech.isDegraded ?? false;
   }
 
-  /** The voice and tag to speak `line` with. */
-  function voicingFor(line: Line): { voiceId: string | null; lang: string } {
+  /** The offline voice that reads each Azure-voiced role's lines that have no audio yet. */
+  const offlineVoiceByCharacterId = computed(() =>
+    offlineVoicesForAzureRoles(
+      characters.value,
+      offlineVoices.value,
+      language.value,
+      voiceByCharacterId.value,
+    ),
+  );
+
+  /** The voice, tag and audio source to speak `line` with. */
+  function voicingFor(line: Line): LineVoicing {
     return voiceForLine(line, {
       scriptLanguage: language.value,
-      voices: voices.value,
+      scriptId: scriptStore.currentScript?.id ?? '',
+      voices: offlineVoices.value,
       voiceByCharacterId: voiceByCharacterId.value,
+      offlineVoiceByCharacterId: offlineVoiceByCharacterId.value,
     });
   }
+
+  /** What the speech engine is asked to say for `line`. */
+  function speakRequestFor(line: Line): SpeakRequest {
+    const { voiceId, lang, stored } = voicingFor(line);
+    return { text: line.text, voiceId, lang, stored, rate: rate.value };
+  }
+
+  /**
+   * The current line has an Azure voice but no audio, so an offline voice reads
+   * it. Shown on the rehearsal screen: the line sounds unlike its neighbours.
+   */
+  const isCurrentLineOffline = computed(
+    () =>
+      currentLine.value !== null &&
+      currentLine.value.type === 'dialogue' &&
+      voicingFor(currentLine.value).isOfflineFallback,
+  );
+
+  /** Dialogue lines of the current scene read with an offline voice, for the same notice. */
+  const offlineLineIds = computed(
+    () =>
+      new Set(
+        lines.value
+          .filter((line) => line.type === 'dialogue' && voicingFor(line).isOfflineFallback)
+          .map((line) => line.id),
+      ),
+  );
 
   /* ---------------------------------------------------------------------- */
   /* Setup                                                                  */
@@ -289,7 +341,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
 
     const assignments = assignVoicesForNewCharacters(
       characters.value,
-      voices.value,
+      offlineVoices.value,
       language.value,
       withCasting,
     );
@@ -326,7 +378,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     const { [characterId]: _previous, ...others } = voiceByCharacterId.value;
     const recast = assignVoices(
       [{ id: characterId, gender }],
-      voices.value,
+      offlineVoices.value,
       language.value,
       others,
     );
@@ -501,11 +553,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     isRevealed.value = true;
 
     try {
-      await speech.speak({
-        text: line.text,
-        ...voicingFor(line),
-        rate: rate.value,
-      });
+      await speech.speak(speakRequestFor(line));
     } catch (caught) {
       error.value = toErrorMessage(caught);
     } finally {
@@ -534,7 +582,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
         continue;
       }
 
-      speech.prefetch?.({ text: line.text, ...voicingFor(line), rate: rate.value });
+      speech.prefetch?.(speakRequestFor(line));
       return;
     }
   }
@@ -587,11 +635,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
       prefetchFrom(lineIndex.value + 1);
 
       try {
-        outcome = await speech.speak({
-          text: line.text,
-          ...voicingFor(line),
-          rate: rate.value,
-        });
+        outcome = await speech.speak(speakRequestFor(line));
       } catch (caught) {
         error.value = toErrorMessage(caught);
         isRunning.value = false;
@@ -688,6 +732,7 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     rate,
     voices,
     voiceByCharacterId,
+    offlineVoiceByCharacterId,
     languageOverride,
     isSpeechDegraded,
     hideMyLines,
@@ -716,8 +761,11 @@ export const useRehearsalStore = defineStore('rehearsal', () => {
     isSpeechSupported,
     detectedLanguage,
     language,
+    offlineVoices,
     voicesForCurrentLanguage,
     isMissingVoiceForLanguage,
+    isCurrentLineOffline,
+    offlineLineIds,
     // actions
     loadVoices,
     setLanguage,

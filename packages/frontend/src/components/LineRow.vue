@@ -18,6 +18,8 @@ const props = defineProps<{
   /** Withhold the text and show `cue` instead. */
   isHidden: boolean;
   cue: string;
+  /** The role has an Azure voice but this line has no audio, so an offline voice reads it. */
+  isOffline?: boolean;
 }>();
 
 defineEmits<{ select: [] }>();
@@ -46,6 +48,9 @@ const isDirection = computed(() => props.line.type === 'direction');
         <span class="line__hidden-note">your line — hidden</span>
       </span>
       <span v-else class="line__text">{{ line.text }}</span>
+      <span v-if="isOffline === true" class="line__offline"
+        >offline voice — no audio generated</span
+      >
     </template>
   </button>
 </template>
@@ -117,6 +122,15 @@ const isDirection = computed(() => props.line.type === 'direction');
 .line__cue {
   font-style: italic;
   color: var(--ion-color-medium);
+}
+
+.line__offline {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ion-color-warning-shade);
 }
 
 .line__hidden-note {

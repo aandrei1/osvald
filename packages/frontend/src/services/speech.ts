@@ -61,6 +61,11 @@ export interface SpeakRequest {
    * is the difference between a usable rehearsal and noise.
    */
   lang?: string | null;
+  /**
+   * Stored audio to play instead of synthesising, for an Azure voice: those only
+   * exist as files generated ahead of time. Engines without a server ignore it.
+   */
+  stored?: { scriptId: string; lineId: string } | null;
   /** 1 = normal speed. */
   rate?: number;
   pitch?: number;

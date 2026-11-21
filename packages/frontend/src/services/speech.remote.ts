@@ -1,6 +1,6 @@
-import { BCP47_BY_LANGUAGE } from '@osvald/shared';
+import { BCP47_BY_LANGUAGE, isMeteredVoice } from '@osvald/shared';
 
-import { api } from './api';
+import { ApiError, api } from './api';
 import {
   type SpeakOutcome,
   type SpeakRequest,
@@ -110,18 +110,26 @@ export class RemoteSpeechService implements SpeechService {
       return;
     }
 
-    void this.load(request.text, request.voiceId).catch(() => undefined);
+    void this.load(request, request.voiceId).catch(() => undefined);
   }
 
-  private load(text: string, voiceId: string): Promise<Blob> {
-    const key = `${voiceId}\u0000${text}`;
+  private load(request: SpeakRequest, voiceId: string): Promise<Blob> {
+    const { text, stored } = request;
+    // Stored audio is keyed by what it was made from, so a revised line or a
+    // recast role gets a new entry instead of the old audio.
+    const key = `${stored === null || stored === undefined ? '' : `${stored.scriptId}/${stored.lineId}:`}${voiceId}\u0000${text}`;
     const existing = this.audioByKey.get(key);
 
     if (existing !== undefined) {
       return existing;
     }
 
-    const pending = api.speak({ text, voiceId }).catch((error: unknown) => {
+    const source =
+      stored === null || stored === undefined
+        ? api.speak({ text, voiceId })
+        : api.lineAudio(stored.scriptId, stored.lineId);
+
+    const pending = source.catch((error: unknown) => {
       // Do not cache a failure: the server may be back for the next attempt.
       this.audioByKey.delete(key);
       throw error;
@@ -146,7 +154,7 @@ export class RemoteSpeechService implements SpeechService {
     // Without a server voice there is nothing to ask the server for. This is
     // the case for a line whose language has no server voice at all.
     if (this.degraded || voiceId === undefined || voiceId === null) {
-      return this.fallback.speak(request);
+      return this.fallback.speak(this.forLocalEngine(request));
     }
 
     this.cancel();
@@ -155,10 +163,17 @@ export class RemoteSpeechService implements SpeechService {
     let blob: Blob;
 
     try {
-      blob = await this.load(request.text, voiceId);
-    } catch {
+      blob = await this.load(request, voiceId);
+    } catch (error) {
+      // Stored audio that is gone (the line was revised since this screen loaded)
+      // is a one-line problem: the server is fine, so the line is read locally
+      // and the rest keeps using it.
+      if (error instanceof ApiError && error.status === 404) {
+        return this.fallback.speak(this.forLocalEngine(request));
+      }
+
       this.degraded = true;
-      return this.fallback.speak(request);
+      return this.fallback.speak(this.forLocalEngine(request));
     }
 
     // Cancelled while the audio was in flight: the caller has already moved on.
@@ -167,6 +182,20 @@ export class RemoteSpeechService implements SpeechService {
     }
 
     return this.play(blob, request.rate ?? 1);
+  }
+
+  /**
+   * What the local engine is asked: an Azure voice id means nothing to it, so it
+   * is dropped and the engine picks a voice for the language.
+   */
+  private forLocalEngine(request: SpeakRequest): SpeakRequest {
+    const { stored: _stored, ...rest } = request;
+    const voiceId =
+      request.voiceId !== undefined && request.voiceId !== null && isMeteredVoice(request.voiceId)
+        ? null
+        : request.voiceId;
+
+    return { ...rest, voiceId };
   }
 
   private play(blob: Blob, rate: number): Promise<SpeakOutcome> {
