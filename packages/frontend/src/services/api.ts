@@ -16,6 +16,7 @@ import {
   lossSummarySchema,
   scriptListResponseSchema,
   stageChangedResponseSchema,
+  synthesisEstimateSchema,
   ttsVoicesResponseSchema,
   workspaceListResponseSchema,
   workspaceMemberListResponseSchema,
@@ -37,6 +38,7 @@ import {
   type ScriptDetail,
   type ScriptStage,
   type ScriptListResponse,
+  type SynthesisEstimate,
   type SynthesizeSpeechBody,
   type TtsVoicesResponse,
   type UpdateCharacterBody,
@@ -379,6 +381,48 @@ export const api = {
       method: 'POST',
       body: { expectedStage } satisfies ExpectedStage,
     });
+  },
+
+  /** What generating the audio would spend, against what is left of this month's budget. Editor only. */
+  getSynthesisEstimate(id: string): Promise<SynthesisEstimate> {
+    return request(
+      `/scripts/${encodeURIComponent(id)}/synthesis-estimate`,
+      synthesisEstimateSchema,
+    );
+  },
+
+  /** Starts generating the Azure-voiced lines' audio in the background. */
+  submitSynthesis(id: string, expectedStage: ScriptStage): Promise<StageChangedResponse> {
+    return request(`/scripts/${encodeURIComponent(id)}/synthesis`, stageChangedResponseSchema, {
+      method: 'POST',
+      body: { expectedStage } satisfies ExpectedStage,
+    });
+  },
+
+  /** Stops generating; the audio already made is kept. */
+  stopSynthesis(id: string, expectedStage: ScriptStage): Promise<StageChangedResponse> {
+    return request(
+      `/scripts/${encodeURIComponent(id)}/synthesis/stop`,
+      stageChangedResponseSchema,
+      { method: 'POST', body: { expectedStage } satisfies ExpectedStage },
+    );
+  },
+
+  /** Continues a synthesis that paused because the month's budget ran out. */
+  resumeSynthesis(id: string, expectedStage: ScriptStage): Promise<StageChangedResponse> {
+    return request(
+      `/scripts/${encodeURIComponent(id)}/synthesis/resume`,
+      stageChangedResponseSchema,
+      { method: 'POST', body: { expectedStage } satisfies ExpectedStage },
+    );
+  },
+
+  /** The stored audio of one line (WAV). 404 when it has none or it went stale. */
+  lineAudio(scriptId: string, lineId: string, signal?: AbortSignal): Promise<Blob> {
+    return requestBlob(
+      `/scripts/${encodeURIComponent(scriptId)}/lines/${encodeURIComponent(lineId)}/audio`,
+      { signal },
+    );
   },
 
   /** What deleting would remove, shown before the editor confirms. */

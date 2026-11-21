@@ -21,12 +21,21 @@ import {
   IonToolbar,
   alertController,
 } from '@ionic/vue';
-import { isRehearsableStage, isReviewStage } from '@osvald/shared';
-import { createOutline, playCircleOutline, refreshOutline, trashOutline } from 'ionicons/icons';
+import { canRunStep, isRehearsableStage, isReviewStage } from '@osvald/shared';
+import {
+  createOutline,
+  musicalNotesOutline,
+  playCircleOutline,
+  playForwardOutline,
+  refreshOutline,
+  stopCircleOutline,
+  trashOutline,
+} from 'ionicons/icons';
 import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { describeLoss } from '@/lib/loss-summary';
+import { describeEstimate, formatDuration, linesNeedingAudio } from '@/lib/synthesis';
 import { STAGE_COLORS, STAGE_LABELS } from '@/lib/stage';
 import { useScriptStore } from '@/stores/scriptStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
@@ -59,6 +68,33 @@ const canReview = computed(
     isReviewStage(script.value.stage) &&
     workspaceStore.canIn(script.value.workspaceId, 'script:edit'),
 );
+/** Estimate, generate, stop and resume are the editor's: the characters are billed to the workspace. */
+const canSynthesize = computed(
+  () =>
+    script.value !== null && workspaceStore.canIn(script.value.workspaceId, 'script:synthesize'),
+);
+/** Azure-voiced lines whose audio is missing or stale, which a submit would generate. */
+const linesWithoutAudio = computed(() =>
+  script.value === null ? 0 : linesNeedingAudio(script.value).length,
+);
+const canGenerate = computed(
+  () =>
+    canSynthesize.value &&
+    script.value !== null &&
+    canRunStep('submitForSynthesis', script.value.stage) &&
+    linesWithoutAudio.value > 0,
+);
+const progress = computed(() =>
+  scriptStore.synthesisProgress?.scriptId === props.id ? scriptStore.synthesisProgress : null,
+);
+/** Share of the run done, or `null` before the run's size is known. */
+const progressFraction = computed(() => {
+  const current = progress.value;
+  if (current === null || current.totalLines === 0) {
+    return null;
+  }
+  return (current.totalLines - current.remainingLines) / current.totalLines;
+});
 const isPending = computed(() => script.value?.stage === 'extracting');
 const isReady = computed(() => script.value !== null && isRehearsableStage(script.value.stage));
 
@@ -108,6 +144,33 @@ async function confirmReparse(): Promise<void> {
         },
       },
     ],
+  });
+
+  await alert.present();
+}
+
+/** Shows what generating would spend and only starts after the editor confirms. */
+async function confirmGenerate(): Promise<void> {
+  const estimate = await scriptStore.fetchSynthesisEstimate(props.id);
+  if (estimate === null) {
+    return;
+  }
+
+  const alert = await alertController.create({
+    header: 'Generate the audio?',
+    message: describeEstimate(estimate).join(' '),
+    buttons:
+      estimate.lineCount === 0
+        ? [{ text: 'OK', role: 'cancel' }]
+        : [
+            { text: 'Cancel', role: 'cancel' },
+            {
+              text: 'Generate',
+              handler: () => {
+                void scriptStore.submitSynthesis(props.id);
+              },
+            },
+          ],
   });
 
   await alert.present();
@@ -207,6 +270,77 @@ async function confirmDelete(): Promise<void> {
         </ion-list>
 
         <template v-if="isReady">
+          <ion-text v-if="scriptStore.error !== null" color="danger">
+            <p class="pad">{{ scriptStore.error }}</p>
+          </ion-text>
+
+          <!-- Audio generation: running, paused for the budget, or lines still to generate. -->
+          <div v-if="script.stage === 'synthesizing'" class="status-panel">
+            <ion-progress-bar
+              :type="progressFraction === null ? 'indeterminate' : 'determinate'"
+              :value="progressFraction ?? 0"
+            />
+            <h2>Generating audio</h2>
+            <p v-if="progress !== null">
+              {{ progress.totalLines - progress.remainingLines }} of {{ progress.totalLines }} lines
+              done<template v-if="progress.etaSeconds !== null">
+                · {{ formatDuration(progress.etaSeconds) }} left</template
+              >.
+            </p>
+            <ion-note>
+              You can rehearse meanwhile: lines without audio yet are read with an offline voice.
+            </ion-note>
+            <div v-if="canSynthesize" class="status-panel__actions">
+              <ion-button fill="outline" size="small" @click="scriptStore.stopSynthesis(id)">
+                <ion-icon slot="start" :icon="stopCircleOutline" />
+                Stop
+              </ion-button>
+            </div>
+          </div>
+
+          <div v-else-if="script.stage === 'paused_budget'" class="status-panel">
+            <h2>Audio paused</h2>
+            <p>
+              This month's character budget ran out. {{ linesWithoutAudio }}
+              {{ linesWithoutAudio === 1 ? 'line has' : 'lines have' }} no audio yet and
+              {{ linesWithoutAudio === 1 ? 'is' : 'are' }} read with an offline voice. Audio already
+              generated is kept.
+            </p>
+            <ion-note>Resume once the budget allows it, usually next month.</ion-note>
+            <div v-if="canSynthesize" class="status-panel__actions">
+              <ion-button size="small" @click="scriptStore.resumeSynthesis(id)">
+                <ion-icon slot="start" :icon="playForwardOutline" />
+                Resume
+              </ion-button>
+              <ion-button fill="outline" size="small" @click="scriptStore.stopSynthesis(id)">
+                <ion-icon slot="start" :icon="stopCircleOutline" />
+                Stop
+              </ion-button>
+            </div>
+          </div>
+
+          <div v-else-if="linesWithoutAudio > 0" class="status-panel">
+            <h2>
+              {{ linesWithoutAudio }}
+              {{ linesWithoutAudio === 1 ? 'line' : 'lines' }}
+              {{ script.stage === 'ready' ? 'to regenerate' : 'without audio' }}
+            </h2>
+            <p>
+              {{
+                script.stage === 'ready'
+                  ? 'Their text or voice changed since the audio was made.'
+                  : 'These lines have an Azure voice but no audio yet.'
+              }}
+              Until then, an offline voice reads them in the rehearsal.
+            </p>
+            <div v-if="canGenerate" class="status-panel__actions">
+              <ion-button size="small" @click="confirmGenerate">
+                <ion-icon slot="start" :icon="musicalNotesOutline" />
+                Generate audio
+              </ion-button>
+            </div>
+          </div>
+
           <section v-if="script.characters.length > 0" class="cast">
             <h3>Cast</h3>
             <div class="cast__chips">
@@ -316,6 +450,13 @@ async function confirmDelete(): Promise<void> {
   margin: 0 0 0.5rem;
   color: var(--ion-color-medium);
   font-size: 0.9375rem;
+}
+
+.status-panel__actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
 }
 
 .status-panel--error h2 {

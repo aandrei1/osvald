@@ -7,10 +7,17 @@ import {
   type Script,
   type ScriptDetail,
   type ScriptStage,
+  type SynthesisEstimate,
 } from '@osvald/shared';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
+import {
+  estimateSecondsLeft,
+  linesNeedingAudio,
+  type SynthesisBaseline,
+  type SynthesisProgress,
+} from '@/lib/synthesis';
 import { ApiError, api, toErrorMessage, type UploadScriptInput } from '@/services/api';
 
 /**
@@ -26,6 +33,8 @@ import { ApiError, api, toErrorMessage, type UploadScriptInput } from '@/service
 const POLL_INTERVAL_MS = 1_500;
 /** Stop polling eventually, so a stuck worker cannot spin forever. */
 const POLL_TIMEOUT_MS = 10 * 60 * 1000;
+/** Generating a whole play's audio takes far longer than reading its PDF. */
+const SYNTHESIS_POLL_TIMEOUT_MS = 60 * 60 * 1000;
 
 export const useScriptStore = defineStore('script', () => {
   const scripts = ref<Script[]>([]);
@@ -37,6 +46,9 @@ export const useScriptStore = defineStore('script', () => {
   const error = ref<string | null>(null);
   /** Ids currently being polled, so the UI can show a parsing indicator. */
   const parsingIds = ref<string[]>([]);
+  /** Lines left and time left of the open script's audio generation, while it runs. */
+  const synthesisProgress = ref<SynthesisProgress | null>(null);
+  let synthesisBaseline: (SynthesisBaseline & { scriptId: string }) | null = null;
 
   const isEmpty = computed(() => !isLoading.value && scripts.value.length === 0);
 
@@ -86,6 +98,7 @@ export const useScriptStore = defineStore('script', () => {
 
     try {
       currentScript.value = await api.getScript(id);
+      trackSynthesis(currentScript.value);
     } catch (caught) {
       currentScript.value = null;
       error.value = toErrorMessage(caught);
@@ -155,6 +168,7 @@ export const useScriptStore = defineStore('script', () => {
       mergeScript(detail);
       if (currentScript.value?.id === id) {
         currentScript.value = detail;
+        trackSynthesis(detail);
       }
       if (isWorkStage(detail.stage)) {
         watchParsing(id);
@@ -183,6 +197,8 @@ export const useScriptStore = defineStore('script', () => {
     }
 
     const startedAt = Date.now();
+    /** The stage last seen, which decides how long this watch may last. */
+    let lastStage: ScriptStage = 'extracting';
 
     const stop = (): void => {
       const timer = pollTimers.get(id);
@@ -200,7 +216,9 @@ export const useScriptStore = defineStore('script', () => {
 
         if (currentScript.value?.id === id) {
           currentScript.value = detail;
+          trackSynthesis(detail);
         }
+        lastStage = detail.stage;
 
         if (!isWorkStage(detail.stage)) {
           stop();
@@ -211,9 +229,13 @@ export const useScriptStore = defineStore('script', () => {
         error.value = toErrorMessage(caught);
       }
 
-      if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
+      const limit = lastStage === 'synthesizing' ? SYNTHESIS_POLL_TIMEOUT_MS : POLL_TIMEOUT_MS;
+      if (Date.now() - startedAt > limit) {
         stop();
-        error.value = 'Parsing is taking unusually long — check that the queue worker is running.';
+        error.value =
+          lastStage === 'synthesizing'
+            ? 'Generating the audio is taking unusually long — check that the queue worker is running.'
+            : 'Parsing is taking unusually long — check that the queue worker is running.';
         return;
       }
 
@@ -229,6 +251,41 @@ export const useScriptStore = defineStore('script', () => {
     );
   }
 
+  /**
+   * Measures the open script's audio generation against the first time it was
+   * seen. Progress is derived from the lines themselves (how many Azure-voiced
+   * lines still lack audio), so it needs no endpoint of its own.
+   */
+  function trackSynthesis(detail: ScriptDetail): void {
+    if (detail.stage !== 'synthesizing') {
+      if (synthesisBaseline?.scriptId === detail.id) {
+        synthesisBaseline = null;
+      }
+      if (synthesisProgress.value?.scriptId === detail.id) {
+        synthesisProgress.value = null;
+      }
+      return;
+    }
+
+    const remainingLines = linesNeedingAudio(detail).length;
+    const now = Date.now();
+
+    if (
+      synthesisBaseline === null ||
+      synthesisBaseline.scriptId !== detail.id ||
+      remainingLines > synthesisBaseline.remainingLines
+    ) {
+      synthesisBaseline = { scriptId: detail.id, at: now, remainingLines };
+    }
+
+    synthesisProgress.value = {
+      scriptId: detail.id,
+      totalLines: synthesisBaseline.remainingLines,
+      remainingLines,
+      etaSeconds: estimateSecondsLeft(synthesisBaseline, now, remainingLines),
+    };
+  }
+
   /** Stops every poll. Call when signing out. */
   function stopWatching(): void {
     for (const timer of pollTimers.values()) {
@@ -236,6 +293,59 @@ export const useScriptStore = defineStore('script', () => {
     }
     pollTimers.clear();
     parsingIds.value = [];
+  }
+
+  /**
+   * What generating the audio would spend, for the confirmation dialog.
+   * `null` when it could not be loaded (the error is set).
+   */
+  async function fetchSynthesisEstimate(id: string): Promise<SynthesisEstimate | null> {
+    error.value = null;
+
+    try {
+      return await api.getSynthesisEstimate(id);
+    } catch (caught) {
+      error.value = toErrorMessage(caught);
+      return null;
+    }
+  }
+
+  /** Takes in the stage a synthesis command moved the script to, and follows the run if there is one. */
+  async function followSynthesis(script: Script): Promise<void> {
+    mergeScript(script);
+
+    // Lines keep the audio made so far when a run stops, and a run that starts
+    // measures its pace from the lines: both need the lines re-read.
+    if (currentScript.value?.id === script.id) {
+      await refreshCurrentScript();
+    }
+    if (isWorkStage(script.stage)) {
+      watchParsing(script.id);
+    }
+  }
+
+  /** Generates the Azure-voiced lines' audio in the background. Confirm with `fetchSynthesisEstimate` first. */
+  async function submitSynthesis(id: string): Promise<boolean> {
+    return command(id, async (expectedStage) => {
+      const response = await api.submitSynthesis(id, expectedStage);
+      await followSynthesis(response.script);
+    });
+  }
+
+  /** Stops generating. The audio already made is kept. */
+  async function stopSynthesis(id: string): Promise<boolean> {
+    return command(id, async (expectedStage) => {
+      const response = await api.stopSynthesis(id, expectedStage);
+      await followSynthesis(response.script);
+    });
+  }
+
+  /** Continues a run that paused because the month's budget ran out. */
+  async function resumeSynthesis(id: string): Promise<boolean> {
+    return command(id, async (expectedStage) => {
+      const response = await api.resumeSynthesis(id, expectedStage);
+      await followSynthesis(response.script);
+    });
   }
 
   /** Uploads a PDF, then watches it through the parsing pipeline. */
@@ -388,6 +498,8 @@ export const useScriptStore = defineStore('script', () => {
     listRequest += 1;
     isLoading.value = false;
     stopWatching();
+    synthesisBaseline = null;
+    synthesisProgress.value = null;
     scripts.value = [];
     total.value = 0;
     currentScript.value = null;
@@ -410,6 +522,7 @@ export const useScriptStore = defineStore('script', () => {
     isUploading,
     error,
     parsingIds,
+    synthesisProgress,
     isEmpty,
     fetchScripts,
     fetchScriptDetail,
@@ -420,6 +533,10 @@ export const useScriptStore = defineStore('script', () => {
     castVoice,
     reviseLine,
     deleteScript,
+    fetchSynthesisEstimate,
+    submitSynthesis,
+    stopSynthesis,
+    resumeSynthesis,
     refreshCurrentScript,
     watchParsing,
     stopWatching,

@@ -12,6 +12,10 @@ const api = vi.hoisted(() => ({
   deleteScript: vi.fn(),
   reviseLine: vi.fn(),
   castVoice: vi.fn(),
+  getSynthesisEstimate: vi.fn(),
+  submitSynthesis: vi.fn(),
+  stopSynthesis: vi.fn(),
+  resumeSynthesis: vi.fn(),
 }));
 
 vi.mock('@/services/api', () => ({
@@ -61,6 +65,10 @@ beforeEach(() => {
   api.deleteScript.mockReset();
   api.reviseLine.mockReset();
   api.castVoice.mockReset();
+  api.getSynthesisEstimate.mockReset();
+  api.submitSynthesis.mockReset();
+  api.stopSynthesis.mockReset();
+  api.resumeSynthesis.mockReset();
 });
 
 afterEach(() => {
@@ -391,5 +399,174 @@ describe('review', () => {
     await store.castVoice('harpagon', 'piper:ro-emil');
 
     expect(api.getScript).toHaveBeenCalledWith(SCRIPT.id);
+  });
+});
+
+describe('synthesis', () => {
+  const ISO = '2026-10-18T12:00:00.000Z';
+  const ALINA = 'azure:ro-RO-AlinaNeural';
+
+  function lineOf(id: string, audioState: Line['audioState']): Line {
+    return {
+      id,
+      sceneId: 'scene-1',
+      characterId: 'abigail',
+      orderIndex: 0,
+      type: 'dialogue',
+      speakerLabel: 'ABIGAIL',
+      text: `Replica ${id}.`,
+      originalText: null,
+      audioState,
+      createdAt: ISO,
+      updatedAt: ISO,
+    };
+  }
+
+  const ABIGAIL: Character = {
+    id: 'abigail',
+    scriptId: SCRIPT.id,
+    name: 'Abigail',
+    description: null,
+    aliases: [],
+    gender: 'female',
+    genderSource: 'auto',
+    voiceId: ALINA,
+    createdAt: ISO,
+    updatedAt: ISO,
+  };
+
+  /** A script whose Azure-voiced lines have the given audio states. */
+  function detail(stage: Script['stage'], states: Line['audioState'][]): ScriptDetail {
+    return {
+      ...SCRIPT,
+      stage,
+      characters: [ABIGAIL],
+      scenes: [
+        {
+          id: 'scene-1',
+          scriptId: SCRIPT.id,
+          orderIndex: 0,
+          number: '1',
+          title: 'Scena 1',
+          synopsis: null,
+          pageStart: null,
+          pageEnd: null,
+          createdAt: ISO,
+          updatedAt: ISO,
+          lines: states.map((state, index) => lineOf(`l${index}`, state)),
+        },
+      ],
+    };
+  }
+
+  it('fetches the estimate for the confirmation dialog, or reports why it could not', async () => {
+    const estimate = {
+      lineCount: 3,
+      characterCount: 120,
+      remainingCharacters: 450_000,
+      percentOfRemaining: 1,
+      fitsBudget: true,
+    };
+    api.getSynthesisEstimate.mockResolvedValueOnce(estimate);
+
+    const store = useScriptStore();
+    expect(await store.fetchSynthesisEstimate(SCRIPT.id)).toEqual(estimate);
+
+    api.getSynthesisEstimate.mockRejectedValueOnce(new Error('Forbidden'));
+    expect(await store.fetchSynthesisEstimate(SCRIPT.id)).toBeNull();
+    expect(store.error).toBe('Forbidden');
+  });
+
+  it('submits with the stage the client saw, then re-reads the lines and follows the run', async () => {
+    const before = detail('in_review', ['none', 'none']);
+    const running = detail('synthesizing', ['none', 'none']);
+    api.getScript.mockResolvedValueOnce(before).mockResolvedValue(running);
+    api.submitSynthesis.mockResolvedValue({ script: { ...SCRIPT, stage: 'synthesizing' } });
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+
+    expect(await store.submitSynthesis(SCRIPT.id)).toBe(true);
+
+    expect(api.submitSynthesis).toHaveBeenCalledWith(SCRIPT.id, 'in_review');
+    expect(store.currentScript?.stage).toBe('synthesizing');
+    expect(store.parsingIds).toContain(SCRIPT.id);
+    expect(store.synthesisProgress).toEqual({
+      scriptId: SCRIPT.id,
+      totalLines: 2,
+      remainingLines: 2,
+      etaSeconds: null,
+    });
+  });
+
+  it('measures progress from the lines that still lack audio', async () => {
+    api.getScript
+      .mockResolvedValueOnce(detail('synthesizing', ['none', 'none', 'none', 'none']))
+      .mockResolvedValueOnce(detail('synthesizing', ['up_to_date', 'up_to_date', 'none', 'none']));
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+    await store.fetchScriptDetail(SCRIPT.id, { force: true });
+
+    expect(store.synthesisProgress).toMatchObject({ totalLines: 4, remainingLines: 2 });
+  });
+
+  it('forgets the progress when the run ends', async () => {
+    api.getScript
+      .mockResolvedValueOnce(detail('synthesizing', ['none']))
+      .mockResolvedValueOnce(detail('ready', ['up_to_date']));
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+    expect(store.synthesisProgress).not.toBeNull();
+
+    await store.fetchScriptDetail(SCRIPT.id, { force: true });
+    expect(store.synthesisProgress).toBeNull();
+  });
+
+  it('keeps the audio made so far when stopped, and re-reads the lines', async () => {
+    api.getScript
+      .mockResolvedValueOnce(detail('synthesizing', ['none', 'none']))
+      .mockResolvedValue(detail('in_review', ['up_to_date', 'none']));
+    api.stopSynthesis.mockResolvedValue({ script: { ...SCRIPT, stage: 'in_review' } });
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+
+    expect(await store.stopSynthesis(SCRIPT.id)).toBe(true);
+
+    expect(api.stopSynthesis).toHaveBeenCalledWith(SCRIPT.id, 'synthesizing');
+    expect(store.currentScript?.scenes[0]?.lines[0]?.audioState).toBe('up_to_date');
+    expect(store.synthesisProgress).toBeNull();
+  });
+
+  it('resumes a run that paused for the budget', async () => {
+    api.getScript
+      .mockResolvedValueOnce(detail('paused_budget', ['up_to_date', 'none']))
+      .mockResolvedValue(detail('synthesizing', ['up_to_date', 'none']));
+    api.resumeSynthesis.mockResolvedValue({ script: { ...SCRIPT, stage: 'synthesizing' } });
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+
+    expect(await store.resumeSynthesis(SCRIPT.id)).toBe(true);
+
+    expect(api.resumeSynthesis).toHaveBeenCalledWith(SCRIPT.id, 'paused_budget');
+    expect(store.synthesisProgress).toMatchObject({ totalLines: 1, remainingLines: 1 });
+  });
+
+  it('reloads the script and explains when the stage moved on (409)', async () => {
+    api.getScript
+      .mockResolvedValueOnce(detail('in_review', ['none']))
+      .mockResolvedValue(detail('ready', ['up_to_date']));
+    api.submitSynthesis.mockRejectedValue(new ApiError('Stage changed', 409));
+
+    const store = useScriptStore();
+    await store.fetchScriptDetail(SCRIPT.id);
+
+    expect(await store.submitSynthesis(SCRIPT.id)).toBe(false);
+
+    expect(store.currentScript?.stage).toBe('ready');
+    expect(store.error).toMatch(/changed in the meantime/);
   });
 });
