@@ -84,5 +84,8 @@ docker-logs: ## Urmărește logurile stack-ului local
 docker-reset: ## Oprește stack-ul și șterge volumele (DB/Redis/TTS cache)
 	docker compose down -v
 
+docker-cc:
+	docker builder prune -af
+
 clean: ## Curăță artefactele de build și node_modules
 	pnpm clean
