@@ -237,6 +237,35 @@ describe.skipIf(database === null)('scripts routes', () => {
     }
   });
 
+  // `inject` hands over the body in one piece; only a socket delivers the second
+  // file while the first is still being written.
+  it('answers and keeps no file when two large files arrive over a socket', async () => {
+    const test = await createTestApp(db());
+
+    try {
+      const editor = await createTestUser(test.app, db());
+      const address = await test.app.listen({ host: '127.0.0.1', port: 0 });
+      const form = new FormData();
+      for (const name of ['first.pdf', 'second.pdf']) {
+        const content = new Blob([new Uint8Array(3 * 1024 * 1024)], { type: 'application/pdf' });
+        form.append('file', content, name);
+      }
+      const filesBefore = await readdir(env.UPLOAD_DIR).catch(() => []);
+
+      const response = await fetch(`${address}/scripts/upload?workspaceId=${editor.workspaceId}`, {
+        method: 'POST',
+        headers: bearer(editor.token),
+        body: form,
+        signal: AbortSignal.timeout(5_000),
+      });
+
+      expect(response.status).toBe(413);
+      await expect(readdir(env.UPLOAD_DIR)).resolves.toEqual(filesBefore);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("refuses a member's upload and keeps no file", async () => {
     const test = await createTestApp(db());
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import type { MultipartFile } from '@fastify/multipart';
@@ -57,13 +58,17 @@ function titleFromFileName(fileName: string): string {
 }
 
 /**
- * Streams one multipart file part to `UPLOAD_DIR`.
+ * Streams one multipart file part to `uploadDir`, which must already exist.
+ *
+ * Answers `null` when the plugin abandons the file because a later part broke a
+ * limit (a second file): the next step of the caller's loop throws the reason.
+ * Nothing may be awaited before the file is piped.
  *
  * TODO(scripts): sniff the `%PDF-` magic bytes, scan for malware, and store in
  * object storage (S3/R2) instead of the local disk. Oversized uploads are
  * rejected by @fastify/multipart (`UPLOAD_MAX_BYTES`) with a 413.
  */
-async function storeUpload(part: MultipartFile): Promise<StoredUpload> {
+async function storeUpload(part: MultipartFile, uploadDir: string): Promise<StoredUpload | null> {
   const fileName = part.filename.length > 0 ? part.filename : 'script.pdf';
   const looksLikePdf =
     part.mimetype === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
@@ -75,15 +80,29 @@ async function storeUpload(part: MultipartFile): Promise<StoredUpload> {
     );
   }
 
-  const uploadDir = resolve(env.UPLOAD_DIR);
-  await mkdir(uploadDir, { recursive: true });
-
   const storedPath = join(uploadDir, `${randomUUID()}.pdf`);
 
+  // `pipeline` on the plugin's own stream can wait for ever once the plugin has
+  // destroyed it (all data read, `end` never emitted), so it runs on streams of
+  // ours and that case fails them.
+  const content = new PassThrough();
+  let abandoned = false;
+  part.file.once('close', () => {
+    if (!part.file.readableEnded) {
+      abandoned = true;
+      content.destroy(new Error('The upload was abandoned'));
+    }
+  });
+  part.file.pipe(content);
+
   try {
-    await pipeline(part.file, createWriteStream(storedPath));
+    await pipeline(content, createWriteStream(storedPath));
   } catch (error) {
+    part.file.resume();
     await rm(storedPath, { force: true });
+    if (abandoned) {
+      return null;
+    }
     throw error;
   }
 
@@ -312,6 +331,9 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
       let upload: StoredUpload | undefined;
       let script: Script;
 
+      const uploadDir = resolve(env.UPLOAD_DIR);
+      await mkdir(uploadDir, { recursive: true });
+
       try {
         for await (const part of request.parts()) {
           if (part.type === 'field') {
@@ -327,8 +349,7 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
             continue;
           }
 
-          // The plugin destroys a file it has given up on (a limit was hit) and
-          // the next step of this loop throws the reason. Piping it would never end.
+          // Already given up on by the plugin; the next step of this loop says why.
           if (part.file.destroyed) {
             continue;
           }
@@ -338,7 +359,10 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
             throw new BadRequestError('Upload exactly one file per request');
           }
 
-          upload = await storeUpload(part);
+          const stored = await storeUpload(part, uploadDir);
+          if (stored !== null) {
+            upload = stored;
+          }
         }
 
         if (upload === undefined) {
@@ -358,6 +382,9 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
           description: fields.get('description') ?? null,
         }));
       } catch (error) {
+        // The plugin stops reading at a broken limit, and a client still sending
+        // never sees the answer: the rest of the body has to be drained.
+        request.raw.resume();
         // Only on failure: after a successful import the worker reads this file.
         if (upload !== undefined) {
           await rm(upload.storedPath, { force: true });
