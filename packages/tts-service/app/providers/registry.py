@@ -76,7 +76,7 @@ def _build(name: str, data_dir: Path, allow_download: bool, azure: AzureSettings
     if name == "piper":
         from app.providers.piper import PiperProvider
 
-        return PiperProvider(data_dir, ["mihai", "amy"])
+        return PiperProvider(data_dir, ["mihai", "liana", "sanda", "amy"])
 
     if name == "mms":
         from app.providers.mms import MmsProvider

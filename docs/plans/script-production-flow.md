@@ -20,6 +20,8 @@ Vocile feminine românești sunt motivul pentru Azure. Nu există voci offline g
 | F5-TTS Romanian | ~500× mai lent decât timpul real                               |
 | Ro_FastPitch    | ~4× mai lent decât timpul real, din cauza vocoderului HiFi-GAN |
 
+**Actualizare 2026-12-22:** există acum voci feminine offline pentru Piper, Liana și Sanda (CC BY-NC 4.0), de circa 4× mai rapide decât redarea pe 4 nuclee CPU. Azure rămâne în cod, dar e scos din `TTS_PROVIDERS`.
+
 ## Fluxul de business
 
 1. **Coordonatorul (editorul) încarcă PDF-ul.** Urmează OCR, parsare, corecții automate și genul sugerat pentru fiecare personaj.

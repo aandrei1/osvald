@@ -37,7 +37,7 @@ USER osvald
 ENV HOME=/home/osvald
 
 # Bake the models into the image so the first rehearsal is not also the first
-# download (~100 MB over the two engines). Failure is tolerated: both providers
+# download (~230 MB over the two engines). Failure is tolerated: both providers
 # fetch lazily as well, as long as TTS_ALLOW_DOWNLOAD is left on.
 ARG TTS_PRELOAD_VOICES=true
 RUN if [ "$TTS_PRELOAD_VOICES" = "true" ]; then \
@@ -46,7 +46,7 @@ from pathlib import Path;\
 from app.providers.piper import PiperProvider;\
 from app.providers.mms import MmsProvider;\
 d = Path('/data');\
-[PiperProvider(d, [v])._voice(v) for v in ('mihai', 'amy')];\
+[PiperProvider(d, [v])._voice(v) for v in ('mihai', 'liana', 'sanda', 'amy')];\
 MmsProvider(d)._load()" || true; \
     fi
 

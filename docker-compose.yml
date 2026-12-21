@@ -188,7 +188,7 @@ services:
     build:
       context: ./packages/tts-service
       args:
-        # Bake the voice models into the image (~100 MB). Set to `false` for a
+        # Bake the voice models into the image (~230 MB). Set to `false` for a
         # quick build; the service then downloads them on first use instead.
         TTS_PRELOAD_VOICES: ${TTS_PRELOAD_VOICES:-true}
     restart: unless-stopped

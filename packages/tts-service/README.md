@@ -33,14 +33,20 @@ sets `playbackRate`, so one cache entry serves every rehearsal speed.
 | Voice id      | Name  | Language | Gender | Engine                        |
 | ------------- | ----- | -------- | ------ | ----------------------------- |
 | `piper:mihai` | Mihai | ro       | male   | Piper `ro_RO-mihai-medium`    |
+| `piper:liana` | Liana | ro       | female | Piper `ro_RO-liana-medium`    |
+| `piper:sanda` | Sanda | ro       | female | Piper `ro_RO-sanda-medium`    |
 | `mms:ron`     | Radu  | ro       | male   | Meta MMS `mms-tts-ron` (ONNX) |
 | `piper:amy`   | Amy   | en       | female | Piper `en_US-amy-medium`      |
 
-Both Romanian voices are free, offline and from different models, but both are
-male and close in pitch (median F0 ~124 Hz and ~134 Hz over four sentences).
-They are told apart by timbre rather than register. There is no free Romanian
-female voice of usable quality today — that needs a paid provider, which is
-what the provider seam below is for.
+All of them are free and offline. The two male Romanian voices are close in
+pitch (median F0 ~124 Hz and ~134 Hz over four sentences), so they are told
+apart by timbre rather than register.
+
+Liana and Sanda are by [eduardem](https://huggingface.co/eduardem)
+([Liana](https://huggingface.co/eduardem/piper-liana-romanian),
+[Sanda](https://huggingface.co/eduardem/piper-tts-romanian)), licensed
+**CC BY-NC 4.0**: non-commercial use only, with attribution. Replace them
+before Osvald is monetised.
 
 Measured on CPU, warm: Piper ~0.4–0.7s and MMS ~1.2–1.6s per line, against
 ~10ms for a cache hit. The app prefetches the next line while the current one
@@ -59,8 +65,8 @@ work with no account and no network. ElevenLabs would be the next one.
 
 ## Azure
 
-`azure` is the female Romanian voice this catalogue was missing
-(`azure:ro-RO-AlinaNeural`). It is metered and optional:
+`azure` adds another female Romanian voice (`azure:ro-RO-AlinaNeural`). It is
+metered and optional:
 
 - **Off by default.** Add `azure` to `TTS_PROVIDERS` and set `AZURE_SPEECH_KEY`
   and `AZURE_SPEECH_REGION`. Without a key it reports itself unavailable and
