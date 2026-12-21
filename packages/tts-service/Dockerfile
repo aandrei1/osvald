@@ -25,9 +25,14 @@ COPY app ./app
 # Drop privileges: nothing here needs root at runtime. The switch happens
 # before the model download so the weights are cached under the home directory
 # the service actually runs from.
+#
+# `/library` is where Compose mounts the permanent audio store. It has to exist
+# here with the right owner: Docker gives an empty named volume the ownership of
+# the image directory it is mounted on, and root's would refuse every write
+# after the provider has already billed the line.
 RUN useradd --create-home --uid 10001 osvald \
-    && mkdir -p /data \
-    && chown -R osvald:osvald /app /data
+    && mkdir -p /data /library \
+    && chown -R osvald:osvald /app /data /library
 USER osvald
 ENV HOME=/home/osvald
 

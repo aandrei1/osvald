@@ -133,6 +133,8 @@ services:
       OCR_SERVICE_URL: http://ocr-service:8000
       OCR_LANGUAGE: ${OCR_LANGUAGE:-ro}
       OCR_PDF_TIMEOUT_MS: ${OCR_PDF_TIMEOUT_MS:-900000}
+      # The worker renders lines into the audio store and prunes it.
+      TTS_SERVICE_URL: http://tts-service:8000
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-min-32-characters-long}
       UPLOAD_DIR: /repo/packages/backend/uploads
     volumes:
