@@ -173,6 +173,70 @@ describe.skipIf(database === null)('scripts routes', () => {
     }
   });
 
+  it('checks the permission before it reads the upload', async () => {
+    const test = await createTestApp(db());
+
+    try {
+      const editor = await createTestUser(test.app, db());
+      const member = await createTestUser(test.app, db());
+      await addMember(db(), editor.workspaceId, member.id);
+      // Reading the body would answer 400 ("not a PDF"), so a 403 shows it was never read.
+      const multipart = multipartFile('notes.txt', 'text/plain', Buffer.from('not a pdf'));
+
+      const response = await test.app.inject({
+        method: 'POST',
+        url: `/scripts/upload?workspaceId=${editor.workspaceId}`,
+        headers: { ...multipart.headers, ...bearer(member.token) },
+        payload: multipart.payload,
+      });
+
+      expect(response.statusCode).toBe(403);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each([
+    ['a second file follows the first', 2, 16],
+    ['the file is over the size limit', 1, env.UPLOAD_MAX_BYTES + 1],
+  ])('keeps no file when %s', async (_case, count, size) => {
+    const test = await createTestApp(db());
+
+    try {
+      const editor = await createTestUser(test.app, db());
+      const boundary = `----osvald-test-${count}-${size}`;
+      const part = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\n` +
+            'Content-Disposition: form-data; name="file"; filename="play.pdf"\r\n' +
+            'Content-Type: application/pdf\r\n\r\n',
+        ),
+        Buffer.alloc(size),
+        Buffer.from('\r\n'),
+      ]);
+      const filesBefore = await readdir(env.UPLOAD_DIR).catch(() => []);
+
+      const response = await test.app.inject({
+        method: 'POST',
+        url: `/scripts/upload?workspaceId=${editor.workspaceId}`,
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+          ...bearer(editor.token),
+        },
+        payload: Buffer.concat([
+          ...Array.from({ length: count }, () => part),
+          Buffer.from(`--${boundary}--\r\n`),
+        ]),
+      });
+
+      expect(response.statusCode).toBe(413);
+      expect(await db().$count(scripts)).toBe(0);
+      await expect(readdir(env.UPLOAD_DIR)).resolves.toEqual(filesBefore);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("refuses a member's upload and keeps no file", async () => {
     const test = await createTestApp(db());
 

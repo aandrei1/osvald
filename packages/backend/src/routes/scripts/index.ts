@@ -26,6 +26,7 @@ import {
   synthesisEstimateSchema,
   updateCharacterBodySchema,
   workspaceIdQuerySchema,
+  type Script,
 } from '@osvald/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 
@@ -302,59 +303,69 @@ export const scriptRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
       },
     },
     async (request, reply) => {
+      const actor = { userId: request.user.sub };
+      const { workspaceId } = request.query;
+      // Before the body is read, so someone who may not import writes nothing to disk.
+      await app.scriptFlow.assertCanImport(actor, workspaceId);
+
       const fields = new Map<string, string>();
       let upload: StoredUpload | undefined;
-
-      for await (const part of request.parts()) {
-        if (part.type === 'field') {
-          const value = part.value;
-          fields.set(
-            part.fieldname,
-            typeof value === 'string'
-              ? value
-              : Buffer.isBuffer(value)
-                ? value.toString('utf8')
-                : String(value),
-          );
-          continue;
-        }
-
-        if (upload !== undefined) {
-          part.file.resume();
-          throw new BadRequestError('Upload exactly one file per request');
-        }
-
-        upload = await storeUpload(part);
-      }
-
-      if (upload === undefined) {
-        throw new BadRequestError('A PDF file is required in the "file" field');
-      }
-
-      const requestedTitle = fields.get('title')?.trim();
+      let script: Script;
 
       try {
-        const { script } = await app.scriptFlow.startImport(
-          { userId: request.user.sub },
-          request.query.workspaceId,
-          {
-            fileName: upload.fileName,
-            storedPath: upload.storedPath,
-            title:
-              requestedTitle !== undefined && requestedTitle.length > 0
-                ? requestedTitle
-                : titleFromFileName(upload.fileName),
-            author: fields.get('author') ?? null,
-            description: fields.get('description') ?? null,
-          },
-        );
+        for await (const part of request.parts()) {
+          if (part.type === 'field') {
+            const value = part.value;
+            fields.set(
+              part.fieldname,
+              typeof value === 'string'
+                ? value
+                : Buffer.isBuffer(value)
+                  ? value.toString('utf8')
+                  : String(value),
+            );
+            continue;
+          }
 
-        return await reply.status(201).send({ script });
+          // The plugin destroys a file it has given up on (a limit was hit) and
+          // the next step of this loop throws the reason. Piping it would never end.
+          if (part.file.destroyed) {
+            continue;
+          }
+
+          if (upload !== undefined) {
+            part.file.resume();
+            throw new BadRequestError('Upload exactly one file per request');
+          }
+
+          upload = await storeUpload(part);
+        }
+
+        if (upload === undefined) {
+          throw new BadRequestError('A PDF file is required in the "file" field');
+        }
+
+        const requestedTitle = fields.get('title')?.trim();
+
+        ({ script } = await app.scriptFlow.startImport(actor, workspaceId, {
+          fileName: upload.fileName,
+          storedPath: upload.storedPath,
+          title:
+            requestedTitle !== undefined && requestedTitle.length > 0
+              ? requestedTitle
+              : titleFromFileName(upload.fileName),
+          author: fields.get('author') ?? null,
+          description: fields.get('description') ?? null,
+        }));
       } catch (error) {
-        // A refused import (a member, a foreign workspace) leaves no file behind.
-        await rm(upload.storedPath, { force: true });
+        // Only on failure: after a successful import the worker reads this file.
+        if (upload !== undefined) {
+          await rm(upload.storedPath, { force: true });
+        }
         throw error;
       }
+
+      return reply.status(201).send({ script });
     },
   );
 

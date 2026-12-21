@@ -205,6 +205,11 @@ export class ScriptProductionFlow {
   /* Commands                                                                 */
   /* ------------------------------------------------------------------------ */
 
+  /** Refuses an import before the caller stores anything; `startImport` checks again. */
+  async assertCanImport(actor: Actor, workspaceId: string): Promise<void> {
+    await authorizeWorkspace(this.db, actor, workspaceId, 'script:import');
+  }
+
   async startImport(
     actor: Actor,
     workspaceId: string,
