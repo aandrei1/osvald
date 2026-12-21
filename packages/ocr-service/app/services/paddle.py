@@ -34,8 +34,8 @@ class OcrEngine(Protocol):
         ...
 
 
-def _sort_reading_order(texts: list[str], boxes: Any) -> list[str]:
-    """Order recognised lines top-to-bottom, then left-to-right.
+def _reading_order(count: int, boxes: Any) -> list[int]:
+    """Indices of the recognised lines top-to-bottom, then left-to-right.
 
     PaddleOCR returns detections in the order the detector found them, which is
     not reading order. Lines are bucketed into rows using 60% of the median
@@ -44,17 +44,16 @@ def _sort_reading_order(texts: list[str], boxes: Any) -> list[str]:
     """
     import numpy as np
 
-    if not texts or boxes is None or len(boxes) != len(texts):
-        return texts
+    if count == 0 or boxes is None or len(boxes) != count:
+        return list(range(count))
 
-    array = np.asarray(boxes).reshape(len(texts), -1)
+    array = np.asarray(boxes).reshape(count, -1)
     tops = array[:, 1]
     lefts = array[:, 0]
     heights = array[:, 3] - array[:, 1]
     tolerance = max(float(np.median(heights)) * 0.6, 1.0)
 
-    order = sorted(range(len(texts)), key=lambda i: (round(tops[i] / tolerance), lefts[i]))
-    return [texts[i] for i in order]
+    return sorted(range(count), key=lambda i: (round(tops[i] / tolerance), lefts[i]))
 
 
 class PaddleOcrEngine:
@@ -137,18 +136,15 @@ class PaddleOcrEngine:
             boxes = result.get("rec_boxes")
             scores = list(result.get("rec_scores") or [])
 
-            ordered = _sort_reading_order(texts, boxes)
-
-            # Boxes are reordered with the texts, so positions are reported per
-            # recognised line in reading order rather than detection order.
-            for index, text in enumerate(ordered):
+            # One index for text, box and score, so reordering keeps them together.
+            for index in _reading_order(len(texts), boxes):
                 box = None
                 if boxes is not None and index < len(boxes):
                     box = boxes[index]
 
                 blocks.append(
                     TextBlock(
-                        text=text,
+                        text=texts[index],
                         confidence=float(scores[index]) if index < len(scores) else 1.0,
                         bbox=_to_bbox(box),
                         page=page,
