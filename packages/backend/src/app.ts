@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import fastifyCors from '@fastify/cors';
 import fastifyMultipart from '@fastify/multipart';
+import fastifyRateLimit from '@fastify/rate-limit';
 import fastifySwagger from '@fastify/swagger';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
@@ -202,6 +203,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // @fastify/cors defaults to GET,HEAD,POST, which blocks DELETE/PATCH/PUT preflights.
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
+
+  // Off unless a route asks for it (`config.rateLimit`). Registered after CORS, so
+  // a browser can read the 429. Counters are per process.
+  // TODO(scaling): share them in Redis once more than one API instance runs, and
+  // set `trustProxy` behind a reverse proxy, or every caller shares one address.
+  await app.register(fastifyRateLimit, { global: false });
 
   await app.register(fastifyMultipart, {
     limits: {

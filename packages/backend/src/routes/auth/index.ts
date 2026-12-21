@@ -83,6 +83,8 @@ export const authRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
   app.post(
     '/login',
     {
+      // Per address: this is the obvious brute-force target.
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       schema: {
         tags: ['auth'],
         summary: 'Exchange credentials for an access token',
@@ -90,12 +92,11 @@ export const authRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
         response: {
           200: authResponseSchema,
           401: apiErrorSchema,
+          429: apiErrorSchema,
         },
       },
     },
     async (request) => {
-      // TODO(auth): add @fastify/rate-limit here before this is public — this
-      // endpoint is the obvious brute-force target.
       const user = await verifyCredentials(app.db, request.body.email, request.body.password);
 
       return issueToken(app, user);

@@ -180,6 +180,5 @@ export async function countUsers(db: Database): Promise<number> {
 
 /*
  * TODO(auth): refresh-token rotation + revocation (a new `refresh_tokens`
- * table), e-mail verification, and password reset. `POST /auth/login` should
- * also get @fastify/rate-limit before this is exposed publicly.
+ * table), e-mail verification, and password reset.
  */

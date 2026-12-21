@@ -15,10 +15,6 @@ import { createTtsClient, TtsServiceError } from '../../services/tts.client.js';
  * The backend is a thin proxy in front of `packages/tts-service`: it keeps the
  * app talking to one origin (CORS, auth, a single base URL for Capacitor) and
  * keeps the Python service off the public network.
- *
- * TODO(tts): rate-limit `/tts/speak` per user. Synthesis is CPU work on a
- * shared service, and nothing here stops a client asking for a whole play at
- * once; the service's own semaphore bounds parallelism but not volume.
  */
 export const ttsRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
   const client = createTtsClient();
@@ -45,6 +41,17 @@ export const ttsRoutes: FastifyPluginAsyncZod = async (app, _opts) => {
   app.post(
     '/speak',
     {
+      // Synthesis is CPU work on a shared service. Far above a rehearsal's pace,
+      // far below asking for a whole play at once.
+      config: {
+        rateLimit: {
+          max: 120,
+          timeWindow: '1 minute',
+          // After `authenticate`, so the key can be the user.
+          hook: 'preHandler',
+          keyGenerator: (request) => request.user.sub,
+        },
+      },
       schema: {
         tags: ['tts'],
         summary: 'Read one line aloud',

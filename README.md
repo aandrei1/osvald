@@ -211,8 +211,9 @@ extraction step is skipped. It is idempotent on the account, and
 
 - **Tokens live in `localStorage`.** Fine for the web prototype; the native
   build needs the Keychain/Keystore, and there is no refresh-token rotation yet.
-- **No rate limiting on `POST /auth/login`.** Add `@fastify/rate-limit` before
-  exposing this anywhere public.
+- **Rate limits are per process and see the direct peer.** Sign-in (10/min per
+  address) and `/tts/speak` (120/min per user) are limited, but behind a reverse
+  proxy set `trustProxy` first, or everyone shares one sign-in allowance.
 - **Uploads go to local disk**, not object storage, and a deleted script's file
   is best-effort removed.
 - **The parser is tuned on one edition.** It handles the conventions described

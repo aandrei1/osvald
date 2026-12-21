@@ -145,8 +145,8 @@ root README.
 
 ## Not implemented (on purpose)
 
-- Refresh-token rotation/revocation, e-mail verification, password reset, and
-  rate limiting on `POST /auth/login` (`@fastify/rate-limit`).
+- Refresh-token rotation/revocation, e-mail verification and password reset.
+- Shared rate-limit counters (they are per process).
 - Cheatsheet routes (domain deferred).
 - Object storage for uploads (currently the local `uploads/` dir), antivirus
   scanning, `%PDF-` magic-byte checks.
