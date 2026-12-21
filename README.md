@@ -308,3 +308,10 @@ page-range parsing, text-layer extraction, reading order and the HTTP contract;
 
 The parser is the highest-value target and the reason the suite exists: it is
 the piece most likely to regress silently on a new edition.
+
+### CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+formatting, lint, types, build and the Vitest suites against a real Postgres,
+plus pytest for each Python service. With `CI=true` an unreachable Postgres fails
+the integration suites instead of skipping them.

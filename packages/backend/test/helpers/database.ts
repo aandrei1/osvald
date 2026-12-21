@@ -74,8 +74,10 @@ async function ensureDatabaseExists(url: string): Promise<void> {
  * Creates the test database and applies the migrations.
  *
  * Returns `null` when the server cannot be reached, so a checkout without
- * Docker still gets the unit suite instead of a hard failure. Migration errors
- * are allowed to propagate: they are a real problem, not a missing service.
+ * Docker still gets the unit suite instead of a hard failure. In CI it throws
+ * instead: there a missing database is a broken setup, and skipping would report
+ * a green run that tested almost nothing. Migration errors are allowed to
+ * propagate: they are a real problem, not a missing service.
  */
 export async function tryCreateTestDatabase(url = testDatabaseUrl()): Promise<TestDatabase | null> {
   let client: ReturnType<typeof postgres>;
@@ -85,6 +87,10 @@ export async function tryCreateTestDatabase(url = testDatabaseUrl()): Promise<Te
     client = postgres(url, { max: 4, onnotice: () => undefined });
     await client`select 1`;
   } catch (error) {
+    if (process.env.CI === 'true') {
+      throw error;
+    }
+
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[integration] Postgres is not reachable at ${url}; skipping. (${message})`);
     return null;
