@@ -3,3 +3,5 @@
 #   pip install -r requirements-dev.txt
 #   python -m pytest
 pytest==8.4.2
+# `fastapi.testclient.TestClient` needs it.
+httpx2==2.18.1
