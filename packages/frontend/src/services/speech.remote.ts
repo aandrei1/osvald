@@ -40,6 +40,15 @@ import {
  */
 const MAX_CACHED_LINES = 60;
 
+/** `0` is a timed-out request; the rest are what a proxy or a dead engine answers. */
+const UNREACHABLE_STATUSES = new Set([0, 502, 503, 504]);
+
+/** Whether a failure means the server cannot be reached, not that one line was refused. */
+function isUnreachable(error: unknown): boolean {
+  // Anything that is not an HTTP answer is a network failure.
+  return !(error instanceof ApiError) || UNREACHABLE_STATUSES.has(error.status);
+}
+
 export class RemoteSpeechService implements SpeechService {
   readonly platform: SpeechPlatform = 'remote';
 
@@ -165,14 +174,17 @@ export class RemoteSpeechService implements SpeechService {
     try {
       blob = await this.load(request, voiceId);
     } catch (error) {
-      // Stored audio that is gone (the line was revised since this screen loaded)
-      // is a one-line problem: the server is fine, so the line is read locally
-      // and the rest keeps using it.
-      if (error instanceof ApiError && error.status === 404) {
-        return this.fallback.speak(this.forLocalEngine(request));
+      // Cancelled while the request was in flight: the caller has already moved on.
+      if (generation !== this.generation) {
+        return 'interrupted';
       }
 
-      this.degraded = true;
+      // A single refused line (revised since this screen loaded, too long, rate
+      // limited) is read locally and the next one asks the server again.
+      if (isUnreachable(error)) {
+        this.degraded = true;
+      }
+
       return this.fallback.speak(this.forLocalEngine(request));
     }
 

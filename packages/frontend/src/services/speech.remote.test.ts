@@ -93,3 +93,54 @@ describe('stored audio', () => {
     expect(api.lineAudio).not.toHaveBeenCalled();
   });
 });
+
+describe('degrading to local voices', () => {
+  const request: SpeakRequest = { text: 'Nimic.', voiceId: 'piper:liana', lang: 'ro-RO' };
+
+  it.each([400, 404, 413, 429, 500])(
+    'keeps using the server after a %i, which concerns one line',
+    async (status) => {
+      api.speak.mockRejectedValue(new ApiError('no', status));
+      const fallback = fakeFallback();
+      const service = new RemoteSpeechService(fallback);
+
+      await service.speak(request);
+
+      expect(fallback.speak).toHaveBeenCalledTimes(1);
+      expect(service.isDegraded).toBe(false);
+    },
+  );
+
+  it.each([
+    ['a network failure', new TypeError('Failed to fetch')],
+    ['a timeout', new ApiError('The request timed out', 0)],
+    ['a gateway error', new ApiError('bad gateway', 502)],
+    ['an unavailable service', new ApiError('unreachable', 503)],
+    ['a gateway timeout', new ApiError('gateway timeout', 504)],
+  ])('degrades after %s', async (_name, error) => {
+    api.speak.mockRejectedValue(error);
+    const service = new RemoteSpeechService(fakeFallback());
+
+    await service.speak(request);
+
+    expect(service.isDegraded).toBe(true);
+  });
+
+  it('stays silent when a failing line was cancelled while it was loading', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    api.speak.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    const fallback = fakeFallback();
+    const service = new RemoteSpeechService(fallback);
+
+    const speaking = service.speak(request);
+    service.cancel();
+    fail(new ApiError('no', 500));
+
+    await expect(speaking).resolves.toBe('interrupted');
+    expect(fallback.speak).not.toHaveBeenCalled();
+  });
+});
