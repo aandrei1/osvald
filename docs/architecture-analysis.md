@@ -5,6 +5,7 @@
 **Osvald** este o aplicație cross-platform de repetiții pentru actori, structurată ca un **monorepo pnpm + Turborepo** (TypeScript strict) acompaniat de **două microservicii Python (FastAPI)** în afara workspace-ului pnpm pentru sarcini ML/CPU-intensive (OCR și TTS).
 
 **Stil arhitectural:**
+
 - **Single Source of Truth:** `@osvald/shared` definește toate schemele Zod, tipurile TypeScript, matricea de permisiuni, state machine-ul scenariilor și euristicile pure de limbă/review.
 - **Backend (Ports & Adapters + Application Flows):** API-ul Fastify delegă logica de business către orchestratori tranzacționali (`flows/`), izolați de infrastructură prin interfețe (`ports/`) și implementări concrete (`adapters/`). **PostgreSQL este sursa de adevăr** inclusiv pentru procesele asincrone (BullMQ este tratat ca mecanism de execuție/notificare, cu job de recovery periodic).
 - **Frontend (Vue 3 + Ionic + Pinia + Capacitor):** SPA/mobilă cu stare în Pinia setup stores, validare runtime Zod pe răspunsurile HTTP și o abstracție clară pentru sinteza vocală (`SpeechService`).
@@ -70,13 +71,13 @@ flowchart LR
 
 ## 3. Topologia Pachetelor & Responsabilități
 
-| Pachet / Serviciu | Stack | Rol principal | Puncte cheie |
-| :--- | :--- | :--- | :--- |
-| **`packages/shared`** (`@osvald/shared`) | TypeScript, Zod v4 | Contracte HTTP, tipuri, matrice permisiuni (`editor`/`member`), state machine (`SCRIPT_STAGES`), detecție limbă (`ro`/`en`), euristici OCR review. | [index.ts](../packages/shared/src/index.ts), [script-stage.ts](../packages/shared/src/script-stage.ts), [workspace-roles.ts](../packages/shared/src/workspace-roles.ts) |
-| **`packages/backend`** (`@osvald/backend`) | Fastify, Drizzle, BullMQ, Argon2id, JWT | API REST, autorizare pe workspace, orchestrare producție scenarii, parser de teatru, workeri asincroni, contabilizare buget TTS. | [app.ts](../packages/backend/src/app.ts), [script-production-flow.ts](../packages/backend/src/flows/script-production-flow.ts), [worker.ts](../packages/backend/src/queue/worker.ts) |
-| **`packages/frontend`** (`@osvald/frontend`) | Vue 3, Vite, Pinia, Ionic 9, Capacitor | UI web/mobil: biblioteci pe workspace, upload PDF, editor de review & voice casting, motor de repetiție cu cue-hiding. | [main.ts](../packages/frontend/src/main.ts), [api.ts](../packages/frontend/src/services/api.ts), [rehearsalStore.ts](../packages/frontend/src/stores/rehearsalStore.ts) |
-| **`packages/ocr-service`** | Python 3.12, FastAPI, pypdfium2, PaddleOCR (opțional) | Extracție text per pagină din PDF (text-layer rapid + fallback OCR pe pagini scanate) și OCR imagine. Nu parsează structura piesei. | [main.py](../packages/ocr-service/app/main.py), [pdf.py](../packages/ocr-service/app/services/pdf.py), [paddle.py](../packages/ocr-service/app/services/paddle.py) |
-| **`packages/tts-service`** | Python 3.12, FastAPI, Piper, MMS ONNX, Azure REST | Sinteză vocală unificată (16-bit PCM WAV), cache LRU pentru voci gratuite, stocare permanentă pentru voci cu cost (Azure) + pruning. | [main.py](../packages/tts-service/app/main.py), [registry.py](../packages/tts-service/app/providers/registry.py), [store.py](../packages/tts-service/app/store.py) |
+| Pachet / Serviciu                            | Stack                                                 | Rol principal                                                                                                                                      | Puncte cheie                                                                                                                                                                         |
+| :------------------------------------------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`packages/shared`** (`@osvald/shared`)     | TypeScript, Zod v4                                    | Contracte HTTP, tipuri, matrice permisiuni (`editor`/`member`), state machine (`SCRIPT_STAGES`), detecție limbă (`ro`/`en`), euristici OCR review. | [index.ts](../packages/shared/src/index.ts), [script-stage.ts](../packages/shared/src/script-stage.ts), [workspace-roles.ts](../packages/shared/src/workspace-roles.ts)              |
+| **`packages/backend`** (`@osvald/backend`)   | Fastify, Drizzle, BullMQ, Argon2id, JWT               | API REST, autorizare pe workspace, orchestrare producție scenarii, parser de teatru, workeri asincroni, contabilizare buget TTS.                   | [app.ts](../packages/backend/src/app.ts), [script-production-flow.ts](../packages/backend/src/flows/script-production-flow.ts), [worker.ts](../packages/backend/src/queue/worker.ts) |
+| **`packages/frontend`** (`@osvald/frontend`) | Vue 3, Vite, Pinia, Ionic 9, Capacitor                | UI web/mobil: biblioteci pe workspace, upload PDF, editor de review & voice casting, motor de repetiție cu cue-hiding.                             | [main.ts](../packages/frontend/src/main.ts), [api.ts](../packages/frontend/src/services/api.ts), [rehearsalStore.ts](../packages/frontend/src/stores/rehearsalStore.ts)              |
+| **`packages/ocr-service`**                   | Python 3.12, FastAPI, pypdfium2, PaddleOCR (opțional) | Extracție text per pagină din PDF (text-layer rapid + fallback OCR pe pagini scanate) și OCR imagine. Nu parsează structura piesei.                | [main.py](../packages/ocr-service/app/main.py), [pdf.py](../packages/ocr-service/app/services/pdf.py), [paddle.py](../packages/ocr-service/app/services/paddle.py)                   |
+| **`packages/tts-service`**                   | Python 3.12, FastAPI, Piper, MMS ONNX, Azure REST     | Sinteză vocală unificată (16-bit PCM WAV), cache LRU pentru voci gratuite, stocare permanentă pentru voci cu cost (Azure) + pruning.               | [main.py](../packages/tts-service/app/main.py), [registry.py](../packages/tts-service/app/providers/registry.py), [store.py](../packages/tts-service/app/store.py)                   |
 
 ---
 
@@ -162,6 +163,7 @@ sequenceDiagram
 ### 5.2 Workeri de Mentenanță (BullMQ Schedulers)
 
 Pe lângă `script-parsing` și `script-synthesis`, [worker.ts](../packages/backend/src/queue/worker.ts) rulează două joburi recurente:
+
 - **`script-recovery` (la 5 min):** detectează scenarii blocate în `extracting` sau `synthesizing` peste grace period (`60s`) și re-enqueuiește joburile lipsă sau marchează eșecul.
 - **`audio-prune` (la 6 ore):** colectează toate `audio_key`-urile active din Postgres și apelează `POST /store/prune` pe `tts-service` pentru a șterge fișierele WAV orfane mai vechi de 1 oră.
 
@@ -177,12 +179,14 @@ Pe lângă `script-parsing` și `script-synthesis`, [worker.ts](../packages/back
 ## 6. Conformitate cu [agents.md](../agents.md)
 
 Aderarea la regulile proiectului este **foarte ridicată**:
+
 - **Zero `any` și zero `@ts-ignore`** în `shared`, `backend` și `frontend`.
 - **Single Source of Truth** respectat strict prin `@osvald/shared` + validare Zod pe ambele capete (`fastify-type-provider-zod` + `schema.parse()` în client).
 - **Operațiuni grele în BullMQ** (OCR și sinteză Azure) fără blocarea event loop-ului Node.
 - **Vue 3 `<script setup lang="ts">`** în toate componentele și **abstracție hardware** pe audio (`SpeechService`).
 
 **Mici devieri punctuale:**
+
 1. **Enum duplicat în DB:** [lines.ts](../packages/backend/src/db/schema/lines.ts#L11) hardcodează `['dialogue', 'direction']` în loc să importe un `LINE_TYPES` din `@osvald/shared` (spre deosebire de restul enum-urilor).
 2. **Stare reactivă în afara Pinia:** [useHealth.ts](../packages/frontend/src/composables/useHealth.ts) păstrează singleton `ref`-uri la nivel de modul (asumat pentru diagnostice de prototip).
 3. **Format TODO:** majoritatea fișierelor folosesc `// TODO(zona): ...` în loc de `// TODO: [Acțiune clară]`.

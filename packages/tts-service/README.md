@@ -87,20 +87,20 @@ logged.
 
 ## Configuration
 
-| Variable                            | Default              | Meaning                                |
-| ----------------------------------- | -------------------- | -------------------------------------- |
-| `TTS_PROVIDERS`                     | `piper,mms`          | Engines to load, in preference order   |
-| `TTS_DATA_DIR`                      | `/data`              | Models and the rendered-line cache     |
-| `TTS_ALLOW_DOWNLOAD`                | `true`               | Fetch missing models on first use      |
-| `TTS_MAX_TEXT_LENGTH`               | `2000`               | Longest line accepted                  |
-| `TTS_CACHE_MAX_BYTES`               | `536870912`          | Cache cap; least recently used evicted |
-| `TTS_STORE_DIR`                     | `/library`           | Permanent audio store (`POST /store`, `GET /store/{key}`); never evicted by size |
-| `TTS_STORE_PRUNE_MIN_AGE_SECONDS`   | `3600`               | `POST /store/prune` spares unlisted files younger than this |
-| `TTS_MAX_CONCURRENCY`               | `2`                  | Parallel synthesis jobs                |
-| `AZURE_SPEECH_KEY`                  | none                 | Azure Speech key; unset disables Azure |
-| `AZURE_SPEECH_REGION`               | none                 | e.g. `swedencentral`                   |
-| `TTS_AZURE_VOICES`                  | `ro-RO-AlinaNeural`  | Azure voices to expose, comma-separated |
-| `TTS_AZURE_MAX_REQUESTS_PER_MINUTE` | `18`                 | Local limiter, under Azure's free 20   |
+| Variable                            | Default             | Meaning                                                                          |
+| ----------------------------------- | ------------------- | -------------------------------------------------------------------------------- |
+| `TTS_PROVIDERS`                     | `piper,mms`         | Engines to load, in preference order                                             |
+| `TTS_DATA_DIR`                      | `/data`             | Models and the rendered-line cache                                               |
+| `TTS_ALLOW_DOWNLOAD`                | `true`              | Fetch missing models on first use                                                |
+| `TTS_MAX_TEXT_LENGTH`               | `2000`              | Longest line accepted                                                            |
+| `TTS_CACHE_MAX_BYTES`               | `536870912`         | Cache cap; least recently used evicted                                           |
+| `TTS_STORE_DIR`                     | `/library`          | Permanent audio store (`POST /store`, `GET /store/{key}`); never evicted by size |
+| `TTS_STORE_PRUNE_MIN_AGE_SECONDS`   | `3600`              | `POST /store/prune` spares unlisted files younger than this                      |
+| `TTS_MAX_CONCURRENCY`               | `2`                 | Parallel synthesis jobs                                                          |
+| `AZURE_SPEECH_KEY`                  | none                | Azure Speech key; unset disables Azure                                           |
+| `AZURE_SPEECH_REGION`               | none                | e.g. `swedencentral`                                                             |
+| `TTS_AZURE_VOICES`                  | `ro-RO-AlinaNeural` | Azure voices to expose, comma-separated                                          |
+| `TTS_AZURE_MAX_REQUESTS_PER_MINUTE` | `18`                | Local limiter, under Azure's free 20                                             |
 
 ## Running
 
