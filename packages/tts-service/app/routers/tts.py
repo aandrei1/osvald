@@ -79,7 +79,7 @@ async def list_voices() -> VoicesResponse:
 async def synthesize(request: SynthesizeRequest) -> Response:
     text = _validated_text(request.text)
     key = AudioCache.key(request.voice_id, text)
-    cached = cache.get(key)
+    cached = await run_in_threadpool(cache.get, key)
 
     if cached is not None:
         return _wav_response(cached, hit=True)
@@ -87,13 +87,13 @@ async def synthesize(request: SynthesizeRequest) -> Response:
     async with _slots:
         # Check again: a prefetch for the same line may have landed while this
         # request was queued, which is the common case when a scene runs.
-        cached = cache.get(key)
+        cached = await run_in_threadpool(cache.get, key)
         if cached is not None:
             return _wav_response(cached, hit=True)
 
         payload, billed = await _render(text, request.voice_id)
-
-    cache.put(key, payload)
+        # Before the slot is freed, so a request waiting for this line finds it.
+        await run_in_threadpool(cache.put, key, payload)
 
     return _wav_response(payload, hit=False, billed_characters=billed)
 
@@ -114,22 +114,24 @@ async def store_line(request: StoreRequest) -> StoreResponse:
     text = _validated_text(request.text)
     key = AudioCache.key(request.voice_id, text)
 
-    if store.reuse(key):
+    if await run_in_threadpool(store.reuse, key):
         return StoreResponse(key=key, stored=False, billed_characters=0)
 
     async with _slots:
-        if store.reuse(key):
+        if await run_in_threadpool(store.reuse, key):
             return StoreResponse(key=key, stored=False, billed_characters=0)
 
         # The LRU cache may already hold it (a preview of the same line); reuse
         # it rather than paying for the same characters again.
-        payload = cache.get(key)
+        payload = await run_in_threadpool(cache.get, key)
         billed = 0
 
         if payload is None:
             payload, billed = await _render(text, request.voice_id)
 
-    if not store.put(key, payload):
+        stored = await run_in_threadpool(store.put, key, payload)
+
+    if not stored:
         raise HTTPException(status_code=500, detail="Could not write to the audio store")
 
     return StoreResponse(key=key, stored=True, billed_characters=billed)
@@ -145,7 +147,7 @@ async def store_line(request: StoreRequest) -> StoreResponse:
 )
 async def read_stored(key: str) -> Response:
     # A malformed key is just a key that is not there.
-    payload = store.get(key) if is_valid_key(key) else None
+    payload = await run_in_threadpool(store.get, key) if is_valid_key(key) else None
 
     if payload is None:
         raise HTTPException(status_code=404, detail="Not stored")

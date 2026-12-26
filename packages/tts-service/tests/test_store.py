@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from pathlib import Path
@@ -179,3 +180,33 @@ def test_a_reused_line_survives_a_prune_that_does_not_list_it_yet(client) -> Non
     assert client.post("/store", json=body).json()["stored"] is False
     assert tts.store.prune([], min_age_seconds=3600) == 0
     assert tts.store.has(KEY)
+
+
+def test_disk_work_stays_off_the_event_loop(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.routers import tts
+
+    on_loop: list[str] = []
+
+    def watch(target: object, name: str) -> None:
+        original = getattr(target, name)
+
+        def wrapped(*args):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(name)
+            except RuntimeError:
+                pass
+            return original(*args)
+
+        monkeypatch.setattr(target, name, wrapped)
+
+    for target, names in ((tts.cache, ("get", "put")), (tts.store, ("reuse", "put", "get"))):
+        for name in names:
+            watch(target, name)
+
+    body = {"text": "Bună ziua.", "voice_id": "azure:ro-RO-AlinaNeural"}
+    client.post("/synthesize", json=body)
+    client.post("/store", json=body)
+    client.get(f"/store/{KEY}")
+
+    assert on_loop == []
