@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
+
+import pytest
 
 from app.cache import AudioCache
 
@@ -44,3 +47,35 @@ def test_a_missing_entry_is_a_cache_miss(tmp_path: Path) -> None:
     cache = AudioCache(tmp_path, max_bytes=1024)
 
     assert cache.get("does-not-exist") is None
+
+
+def test_two_writers_of_the_same_key_do_not_collide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = AudioCache(tmp_path, max_bytes=1024)
+    both_written = threading.Barrier(2)
+    replace = Path.replace
+
+    def replace_together(source: Path, target: Path) -> Path:
+        both_written.wait(timeout=5)
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", replace_together)
+    writers = [threading.Thread(target=cache.put, args=("key", b"audio")) for _ in range(2)]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    assert "could not write" not in caplog.text
+    assert cache.get("key") == b"audio"
+    assert list(tmp_path.glob("*.part")) == []
+
+
+def test_staging_files_left_by_a_crash_are_removed_on_start(tmp_path: Path) -> None:
+    leftover = tmp_path / "key.abc.part"
+    leftover.write_bytes(b"half")
+
+    AudioCache(tmp_path, max_bytes=1024)
+
+    assert not leftover.exists()

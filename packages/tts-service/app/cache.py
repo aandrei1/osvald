@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import uuid
 from pathlib import Path
 
 logger = logging.getLogger("osvald.tts.cache")
@@ -28,6 +29,10 @@ class AudioCache:
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
         self._dir.mkdir(parents=True, exist_ok=True)
+
+        # Leftovers of a crash between write and rename; eviction never sees them.
+        for leftover in self._dir.glob("*.part"):
+            leftover.unlink(missing_ok=True)
 
     @staticmethod
     def key(voice_id: str, text: str) -> str:
@@ -56,13 +61,16 @@ class AudioCache:
     def put(self, key: str, data: bytes) -> None:
         path = self._path(key)
 
+        # A name of its own: two writers of the same key run in parallel threads.
+        staging = path.with_name(f"{key}.{uuid.uuid4().hex}.part")
+
         try:
             # Write-then-rename: a reader must never see a half-written file.
-            staging = path.with_suffix(".part")
             staging.write_bytes(data)
             staging.replace(path)
         except OSError:
             logger.warning("could not write cache entry %s", key, exc_info=True)
+            staging.unlink(missing_ok=True)
             return
 
         self._evict()
