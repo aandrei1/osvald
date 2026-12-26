@@ -533,12 +533,16 @@ export async function findLineAudio(
   return row ?? null;
 }
 
-/** Every key the TTS store must keep: the audio of lines that still use it. */
+/**
+ * Every key the TTS store must keep: the audio of lines that can still play it.
+ * A `stale` or `none` line keeps its old key, which nothing serves; going back
+ * to that text or voice synthesises it again once the file has been pruned.
+ */
 export async function listAudioKeys(executor: Executor): Promise<string[]> {
   const rows = await executor
     .select({ audioKey: lines.audioKey })
     .from(lines)
-    .where(isNotNull(lines.audioKey));
+    .where(and(eq(lines.audioState, 'up_to_date'), isNotNull(lines.audioKey)));
 
   return rows.flatMap((row) => (row.audioKey === null ? [] : [row.audioKey]));
 }

@@ -1081,6 +1081,24 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
       });
     });
 
+    describe('audioKeysInUse', () => {
+      it('keeps only the audio of up-to-date lines', async () => {
+        const { flow, lineId } = await castScript();
+        const key = 'd'.repeat(32);
+        const mark = (audioState: 'up_to_date' | 'stale' | 'none') =>
+          db().update(lines).set({ audioState, audioKey: key }).where(eq(lines.id, lineId));
+
+        await mark('up_to_date');
+        expect(await flow.audioKeysInUse()).toContain(key);
+
+        await mark('stale');
+        expect(await flow.audioKeysInUse()).not.toContain(key);
+
+        await mark('none');
+        expect(await flow.audioKeysInUse()).not.toContain(key);
+      });
+    });
+
     describe('previewVoice', () => {
       it('counts what Azure billed against the budget', async () => {
         const { flow, actor, script, speech, usage } = await castScript();
