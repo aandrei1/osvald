@@ -114,11 +114,11 @@ async def store_line(request: StoreRequest) -> StoreResponse:
     text = _validated_text(request.text)
     key = AudioCache.key(request.voice_id, text)
 
-    if store.has(key):
+    if store.reuse(key):
         return StoreResponse(key=key, stored=False, billed_characters=0)
 
     async with _slots:
-        if store.has(key):
+        if store.reuse(key):
             return StoreResponse(key=key, stored=False, billed_characters=0)
 
         # The LRU cache may already hold it (a preview of the same line); reuse

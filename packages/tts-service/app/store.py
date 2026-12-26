@@ -39,6 +39,21 @@ class AudioStore:
     def has(self, key: str) -> bool:
         return self._path(key).is_file()
 
+    def reuse(self, key: str) -> bool:
+        """Like `has`, but also makes the file fresh again.
+
+        The caller is about to reference it, and a prune working from an older
+        list of keys must spare it just as it spares a new file.
+        """
+        try:
+            os.utime(self._path(key))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return self.has(key)
+
+        return True
+
     def get(self, key: str) -> bytes | None:
         try:
             return self._path(key).read_bytes()

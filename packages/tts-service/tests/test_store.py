@@ -167,3 +167,15 @@ def test_prune_endpoint_drops_what_the_backend_no_longer_lists(client, monkeypat
     assert response.json() == {"removed": 1}
     assert client.get(f"/store/{KEY}").status_code == 200
     assert client.get(f"/store/{OTHER}").status_code == 404
+
+
+def test_a_reused_line_survives_a_prune_that_does_not_list_it_yet(client) -> None:
+    from app.routers import tts
+
+    body = {"text": "Bună ziua.", "voice_id": "azure:ro-RO-AlinaNeural"}
+    client.post("/store", json=body)
+    _age(tts.store._path(KEY), 7200)
+
+    assert client.post("/store", json=body).json()["stored"] is False
+    assert tts.store.prune([], min_age_seconds=3600) == 0
+    assert tts.store.has(KEY)
