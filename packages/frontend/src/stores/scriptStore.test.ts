@@ -197,6 +197,7 @@ describe('previewLoss', () => {
     lineCount: 120,
     characterCount: 6,
     editedLineCount: 0,
+    noteCount: 0,
     synthesizedCharacterCount: 0,
   };
 

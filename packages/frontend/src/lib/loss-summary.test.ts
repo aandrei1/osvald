@@ -8,6 +8,7 @@ const NOTHING: LossSummary = {
   lineCount: 0,
   characterCount: 0,
   editedLineCount: 0,
+  noteCount: 0,
   synthesizedCharacterCount: 0,
 };
 
@@ -25,6 +26,15 @@ describe('describeLoss', () => {
       'Your corrections to 1 line are lost.',
       `${(1200).toLocaleString()} characters of generated audio are lost.`,
     ]);
+  });
+
+  it('warns about the notes actors made', () => {
+    expect(describeLoss({ ...NOTHING, noteCount: 1 }, 'delete')).toEqual([
+      '1 personal note from the cast is lost.',
+    ]);
+    expect(describeLoss({ ...NOTHING, noteCount: 3 }, 'reparse')).toContain(
+      '3 personal notes from the cast are kept only on lines that come out identical.',
+    );
   });
 
   it('says nothing about lines when a script has none yet', () => {

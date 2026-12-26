@@ -85,6 +85,14 @@ drilled and must stop at its end so it can be taken again. The scene id lives
 in the URL rather than in component state, so a reload or a shared link resumes
 the same drill.
 
+### Personal notes
+
+`stores/noteStore.ts` holds the actor's own notes (intention, movement,
+emphasis), shown under each line. They are private to their author. While the
+actor's line is hidden, its emphasis is hidden too, because it quotes the text.
+Opening a note pauses the scene. Editing is off until the notes have loaded: a
+note is saved whole, so an empty form could otherwise replace an existing one.
+
 ## Speech abstraction
 
 `services/speech.ts` defines the contract (`isSupported`, `listVoices`, `speak`,

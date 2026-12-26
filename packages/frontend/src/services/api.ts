@@ -3,6 +3,7 @@ import {
   apiErrorSchema,
   authResponseSchema,
   characterListResponseSchema,
+  lineNoteListResponseSchema,
   lineSchema,
   characterSchema,
   healthResponseSchema,
@@ -12,6 +13,7 @@ import {
   meResponseSchema,
   noContentSchema,
   registerBodySchema,
+  saveLineNoteResponseSchema,
   scriptDetailSchema,
   lossSummarySchema,
   scriptListResponseSchema,
@@ -32,9 +34,12 @@ import {
   type InvitationPreview,
   type InvitationSentResponse,
   type Line,
+  type LineNoteContent,
+  type LineNoteListResponse,
   type LoginBody,
   type MeResponse,
   type RegisterBody,
+  type SaveLineNoteResponse,
   type ScriptDetail,
   type ScriptStage,
   type ScriptListResponse,
@@ -469,6 +474,24 @@ export const api = {
       `/scripts/${encodeURIComponent(scriptId)}/lines/${encodeURIComponent(lineId)}`,
       lineSchema,
       { method: 'PATCH', body: { text, expectedStage } satisfies ReviseLineBody },
+    );
+  },
+
+  /** The signed-in actor's own notes on a script. */
+  listLineNotes(scriptId: string): Promise<LineNoteListResponse> {
+    return request(`/scripts/${encodeURIComponent(scriptId)}/notes`, lineNoteListResponseSchema);
+  },
+
+  /** Replaces the actor's note on a line; with every field `null` it is deleted. */
+  saveLineNote(
+    scriptId: string,
+    lineId: string,
+    content: LineNoteContent,
+  ): Promise<SaveLineNoteResponse> {
+    return request(
+      `/scripts/${encodeURIComponent(scriptId)}/lines/${encodeURIComponent(lineId)}/note`,
+      saveLineNoteResponseSchema,
+      { method: 'PUT', body: content },
     );
   },
 

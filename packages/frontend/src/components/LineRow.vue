@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import type { Line } from '@osvald/shared';
+import type { Line, LineNote } from '@osvald/shared';
+import { IonIcon } from '@ionic/vue';
+import { createOutline } from 'ionicons/icons';
 import { computed } from 'vue';
+
+import { noteEntries } from '@/lib/line-note';
 
 /**
  * One line of a scene in the rehearsal transcript.
@@ -20,49 +24,76 @@ const props = defineProps<{
   cue: string;
   /** The role has an Azure voice but this line has no audio, so an offline voice reads it. */
   isOffline?: boolean;
+  /** The actor's own note on this line. */
+  note: LineNote | null;
+  /** Off until the notes have loaded. */
+  canEditNote: boolean;
 }>();
 
-defineEmits<{ select: [] }>();
+defineEmits<{ select: []; editNote: [] }>();
 
 const isDirection = computed(() => props.line.type === 'direction');
+const visibleNotes = computed(() => noteEntries(props.note, props.isHidden));
 </script>
 
 <template>
-  <button
-    type="button"
+  <div
     class="line"
     :class="{
       'line--current': isCurrent,
       'line--mine': isMine,
       'line--direction': isDirection,
     }"
-    @click="$emit('select')"
   >
-    <span v-if="isDirection" class="line__direction">{{ line.text }}</span>
+    <button type="button" class="line__body" @click="$emit('select')">
+      <span v-if="isDirection" class="line__direction">{{ line.text }}</span>
 
-    <template v-else>
-      <span class="line__speaker">{{ speakerName ?? line.speakerLabel ?? 'Unknown' }}</span>
+      <template v-else>
+        <span class="line__speaker">{{ speakerName ?? line.speakerLabel ?? 'Unknown' }}</span>
 
-      <span v-if="isHidden" class="line__hidden">
-        <span class="line__cue">{{ cue }}</span>
-        <span class="line__hidden-note">your line — hidden</span>
+        <span v-if="isHidden" class="line__hidden">
+          <span class="line__cue">{{ cue }}</span>
+          <span class="line__hidden-note">your line — hidden</span>
+        </span>
+        <span v-else class="line__text">{{ line.text }}</span>
+        <span v-if="isOffline === true" class="line__offline"
+          >offline voice — no audio generated</span
+        >
+      </template>
+
+      <span v-if="visibleNotes.length > 0" class="line__notes">
+        <span v-for="entry in visibleNotes" :key="entry.kind" class="line__note">
+          <span class="line__note-label">{{ entry.label }}</span> {{ entry.text }}
+        </span>
       </span>
-      <span v-else class="line__text">{{ line.text }}</span>
-      <span v-if="isOffline === true" class="line__offline"
-        >offline voice — no audio generated</span
-      >
-    </template>
-  </button>
+    </button>
+
+    <button
+      v-if="canEditNote"
+      type="button"
+      class="line__edit-note"
+      :class="{ 'line__edit-note--filled': note !== null }"
+      :aria-label="note === null ? 'Add a note' : 'Edit my note'"
+      @click="$emit('editNote')"
+    >
+      <ion-icon :icon="createOutline" aria-hidden="true" />
+    </button>
+  </div>
 </template>
 
 <style scoped>
 .line {
-  display: block;
-  width: 100%;
-  margin: 0;
-  padding: 0.625rem 1.25rem;
-  border: 0;
+  display: flex;
+  align-items: flex-start;
   border-left: 3px solid transparent;
+}
+
+.line__body {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0.625rem 0.5rem 0.625rem 1.25rem;
+  border: 0;
   background: none;
   font: inherit;
   text-align: left;
@@ -131,6 +162,41 @@ const isDirection = computed(() => props.line.type === 'direction');
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--ion-color-warning-shade);
+}
+
+.line__notes {
+  display: block;
+  margin-top: 0.375rem;
+  padding-left: 0.625rem;
+  border-left: 2px solid var(--ion-color-tertiary);
+}
+
+.line__note {
+  display: block;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.line__note-label {
+  font-weight: 600;
+  color: var(--ion-color-tertiary);
+}
+
+.line__edit-note {
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border: 0;
+  background: none;
+  font-size: 1.125rem;
+  color: var(--ion-color-medium);
+  cursor: pointer;
+}
+
+.line__edit-note--filled {
+  color: var(--ion-color-tertiary);
 }
 
 .line__hidden-note {

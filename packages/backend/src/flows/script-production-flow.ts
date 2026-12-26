@@ -33,6 +33,7 @@ import type { SpeechAccountResolver } from '../ports/speech-account.js';
 import type { SynthesisQueue } from '../ports/synthesis-queue.js';
 import type { UsageLedger } from '../ports/usage-ledger.js';
 import type { VoiceCatalog } from '../ports/voice-catalog.js';
+import { countLineNotes, keepLineNotes } from '../services/line-note.service.js';
 import {
   countPendingSynthesis,
   findLineAudio,
@@ -557,9 +558,9 @@ export class ScriptProductionFlow {
         return stale(run);
       }
 
-      await saveParseResult(tx, run.scriptId, result.parsed, {
-        genderByName: result.genderByName,
-      });
+      await keepLineNotes(tx, run.scriptId, () =>
+        saveParseResult(tx, run.scriptId, result.parsed, { genderByName: result.genderByName }),
+      );
 
       return stageChanged(row, 'in_review');
     });
@@ -943,24 +944,32 @@ export class ScriptProductionFlow {
   }
 
   private async lossSummary(scriptId: string): Promise<LossSummary> {
-    const [sceneCount, characterCount, editedLineCount, synthesizedCharacterCount, [lineRow]] =
-      await Promise.all([
-        this.db.$count(scenes, eq(scenes.scriptId, scriptId)),
-        this.db.$count(characters, eq(characters.scriptId, scriptId)),
-        countRevisedLines(this.db, scriptId),
-        sumSynthesizedCharacters(this.db, scriptId),
-        this.db
-          .select({ value: count() })
-          .from(lines)
-          .innerJoin(scenes, eq(lines.sceneId, scenes.id))
-          .where(eq(scenes.scriptId, scriptId)),
-      ]);
+    const [
+      sceneCount,
+      characterCount,
+      editedLineCount,
+      noteCount,
+      synthesizedCharacterCount,
+      [lineRow],
+    ] = await Promise.all([
+      this.db.$count(scenes, eq(scenes.scriptId, scriptId)),
+      this.db.$count(characters, eq(characters.scriptId, scriptId)),
+      countRevisedLines(this.db, scriptId),
+      countLineNotes(this.db, scriptId),
+      sumSynthesizedCharacters(this.db, scriptId),
+      this.db
+        .select({ value: count() })
+        .from(lines)
+        .innerJoin(scenes, eq(lines.sceneId, scenes.id))
+        .where(eq(scenes.scriptId, scriptId)),
+    ]);
 
     return {
       sceneCount,
       lineCount: lineRow?.value ?? 0,
       characterCount,
       editedLineCount,
+      noteCount,
       synthesizedCharacterCount,
     };
   }

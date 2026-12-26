@@ -143,6 +143,8 @@ export const lossSummarySchema = z.object({
   characterCount: z.number().int().nonnegative(),
   /** Lines whose text the editor corrected by hand. */
   editedLineCount: z.number().int().nonnegative(),
+  /** Personal notes, from every member, on the script's lines. */
+  noteCount: z.number().int().nonnegative(),
   /** Azure characters already spent on this script's audio. */
   synthesizedCharacterCount: z.number().int().nonnegative(),
 });

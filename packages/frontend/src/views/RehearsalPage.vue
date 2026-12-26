@@ -42,10 +42,12 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import LineNoteModal from '@/components/LineNoteModal.vue';
 import LineRow from '@/components/LineRow.vue';
 import { buildCue } from '@/lib/cue';
 import { GENDER_LABELS } from '@/lib/gender';
 import type { SpeechVoice } from '@/services/speech';
+import { useNoteStore } from '@/stores/noteStore';
 import { useRehearsalStore } from '@/stores/rehearsalStore';
 import { useScriptStore } from '@/stores/scriptStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
@@ -69,6 +71,7 @@ const router = useRouter();
 const scriptStore = useScriptStore();
 const workspaceStore = useWorkspaceStore();
 const rehearsal = useRehearsalStore();
+const notes = useNoteStore();
 
 const isSettingsOpen = ref(false);
 const transcript = ref<HTMLElement | null>(null);
@@ -95,6 +98,7 @@ onMounted(async () => {
   void workspaceStore.ensureLoaded();
   rehearsal.reset();
   rehearsal.setScope(scopedSceneId.value);
+  void notes.load(props.id);
   await scriptStore.fetchScriptDetail(props.id);
   await rehearsal.loadVoices();
 });
@@ -112,6 +116,7 @@ function rehearseWholeScript(): void {
 // Leaving the page must silence the engine; speech otherwise keeps going.
 onBeforeUnmount(() => {
   rehearsal.reset();
+  notes.reset();
 });
 
 /** Keeps the current line in view as the scene advances. */
@@ -124,6 +129,17 @@ watch(
     });
   },
 );
+
+/** Text of the line whose note is open. */
+const editedLineText = computed(
+  () => rehearsal.lines.find((line) => line.id === notes.editingLineId)?.text ?? '',
+);
+
+/** The scene must not run on while the actor is writing. */
+function editNote(lineId: string): void {
+  rehearsal.pause();
+  notes.startEditing(lineId);
+}
 
 function chooseRole(characterId: string): void {
   rehearsal.chooseCharacter(characterId);
@@ -323,6 +339,13 @@ const scenePosition = computed(() =>
           <p class="pad">{{ rehearsal.error }}</p>
         </ion-text>
 
+        <ion-text v-if="notes.loadError !== null" color="danger">
+          <p class="pad">
+            Your notes could not be loaded: {{ notes.loadError }}
+            <ion-button fill="clear" size="small" @click="notes.load(props.id)">Retry</ion-button>
+          </p>
+        </ion-text>
+
         <div ref="transcript" class="transcript">
           <LineRow
             v-for="(line, index) in rehearsal.lines"
@@ -344,7 +367,10 @@ const scenePosition = computed(() =>
               !(index === rehearsal.lineIndex && rehearsal.isRevealed)
             "
             :cue="buildCue(line.text)"
+            :note="notes.noteFor(line.id)"
+            :can-edit-note="notes.isLoaded"
             @select="rehearsal.goToLine(index)"
+            @edit-note="editNote(line.id)"
           />
 
           <div v-if="rehearsal.lines.length === 0" class="pad">
@@ -406,6 +432,8 @@ const scenePosition = computed(() =>
         </ion-note>
       </ion-toolbar>
     </ion-footer>
+
+    <LineNoteModal :line-text="editedLineText" />
 
     <ion-modal :is-open="isSettingsOpen" @did-dismiss="isSettingsOpen = false">
       <ion-header>

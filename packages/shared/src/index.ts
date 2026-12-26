@@ -12,6 +12,7 @@
 export * from './common.js';
 export * from './language.js';
 export * from './line.js';
+export * from './line-note.js';
 export * from './character.js';
 export * from './scene.js';
 export * from './line-review.js';

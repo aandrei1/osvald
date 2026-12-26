@@ -845,6 +845,7 @@ describe.skipIf(database === null)('ScriptProductionFlow', () => {
         lineCount: 3,
         characterCount: 2,
         editedLineCount: 0,
+        noteCount: 0,
         synthesizedCharacterCount: 0,
       });
     });

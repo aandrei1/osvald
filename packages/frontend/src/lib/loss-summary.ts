@@ -27,6 +27,15 @@ export function describeLoss(summary: LossSummary, action: 'reparse' | 'delete')
     parts.push(`Your corrections to ${plural(summary.editedLineCount, 'line', 'lines')} are lost.`);
   }
 
+  if (summary.noteCount > 0) {
+    parts.push(
+      `${plural(summary.noteCount, 'personal note', 'personal notes')} from the cast ` +
+        (action === 'reparse'
+          ? `${summary.noteCount === 1 ? 'is' : 'are'} kept only on lines that come out identical.`
+          : `${summary.noteCount === 1 ? 'is' : 'are'} lost.`),
+    );
+  }
+
   if (summary.synthesizedCharacterCount > 0) {
     parts.push(
       `${plural(summary.synthesizedCharacterCount, 'character', 'characters')} of generated audio ` +

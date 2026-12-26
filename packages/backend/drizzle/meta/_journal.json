@@ -71,6 +71,13 @@
       "when": 1794911580114,
       "tag": "0009_script_line_audio_key",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798322215865,
+      "tag": "0010_line_notes",
+      "breakpoints": true
     }
   ]
 }

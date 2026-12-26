@@ -56,19 +56,21 @@ process with a readable report instead of failing later.
 
 Everything under `/scripts` requires a bearer token.
 
-| Method   | Path                      | Notes                                                                 |
-| -------- | ------------------------- | --------------------------------------------------------------------- |
-| `GET`    | `/health`                 | probes Postgres, Redis and OCR; always `200`, reports `ok`/`degraded` |
-| `GET`    | `/openapi.json`           | generated from the route schemas                                      |
-| `POST`   | `/auth/register`          | Argon2id hash + token; `409` on a duplicate e-mail                    |
-| `POST`   | `/auth/login`             | `401` for both unknown e-mail and wrong password, in constant time    |
-| `GET`    | `/auth/me`                | the token's user                                                      |
-| `GET`    | `/scripts`                | the caller's library; `limit`/`offset` + `total`                      |
-| `GET`    | `/scripts/:id`            | script + scenes + lines + characters                                  |
-| `GET`    | `/scripts/:id/characters` | the cast alone                                                        |
-| `POST`   | `/scripts/upload`         | multipart PDF → disk → `scripts` row → `script-parsing` job           |
-| `POST`   | `/scripts/:id/reparse`    | re-runs the pipeline over the stored PDF (`202`)                      |
-| `DELETE` | `/scripts/:id`            | removes the row (cascade) and the stored file (`204`)                 |
+| Method   | Path                              | Notes                                                                 |
+| -------- | --------------------------------- | --------------------------------------------------------------------- |
+| `GET`    | `/health`                         | probes Postgres, Redis and OCR; always `200`, reports `ok`/`degraded` |
+| `GET`    | `/openapi.json`                   | generated from the route schemas                                      |
+| `POST`   | `/auth/register`                  | Argon2id hash + token; `409` on a duplicate e-mail                    |
+| `POST`   | `/auth/login`                     | `401` for both unknown e-mail and wrong password, in constant time    |
+| `GET`    | `/auth/me`                        | the token's user                                                      |
+| `GET`    | `/scripts`                        | the caller's library; `limit`/`offset` + `total`                      |
+| `GET`    | `/scripts/:id`                    | script + scenes + lines + characters                                  |
+| `GET`    | `/scripts/:id/characters`         | the cast alone                                                        |
+| `GET`    | `/scripts/:id/notes`              | the caller's own notes on its lines                                   |
+| `PUT`    | `/scripts/:id/lines/:lineId/note` | saves the caller's note; all fields `null` deletes it                 |
+| `POST`   | `/scripts/upload`                 | multipart PDF → disk → `scripts` row → `script-parsing` job           |
+| `POST`   | `/scripts/:id/reparse`            | re-runs the pipeline over the stored PDF (`202`)                      |
+| `DELETE` | `/scripts/:id`                    | removes the row (cascade) and the stored file (`204`)                 |
 
 A script belonging to someone else answers `404`, not `403`: a `403` would
 confirm that the id is real.

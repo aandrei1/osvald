@@ -505,6 +505,7 @@ describe.skipIf(database === null)('scripts routes', () => {
           lineCount: 2,
           characterCount: 1,
           editedLineCount: 0,
+          noteCount: 0,
           synthesizedCharacterCount: 0,
         });
       }
